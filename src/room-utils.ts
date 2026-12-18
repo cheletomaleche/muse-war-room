@@ -1,4 +1,25 @@
-import type { AgentId, MessageTarget } from './types';
+import type { AgentColor, AgentId, MessageTarget } from './types';
+
+export const AGENT_COLOR_PALETTE: AgentColor[] = [
+  'teal',
+  'amber',
+  'indigo',
+  'rose',
+  'emerald',
+  'violet',
+  'sky',
+  'slate',
+];
+
+export const RESERVED_AGENT_IDS = new Set([
+  'supervisor',
+  'system',
+  'all',
+  'admin',
+  'root',
+  'everyone',
+  'both',
+]);
 
 export function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -14,8 +35,80 @@ export function errorResponse(message: string, status = 400, code = 'BAD_REQUEST
   return jsonResponse({ ok: false, error: message, code }, status);
 }
 
-export function otherAgent(agent: AgentId): AgentId {
-  return agent === 'muse_a' ? 'muse_b' : 'muse_a';
+export function timingSafeEquals(a: string, b: string): boolean {
+  const encoder = new TextEncoder();
+  const bufA = encoder.encode(a);
+  const bufB = encoder.encode(b);
+  if (bufA.byteLength !== bufB.byteLength) return false;
+  let diff = 0;
+  for (let i = 0; i < bufA.byteLength; i++) {
+    diff |= bufA[i] ^ bufB[i];
+  }
+  return diff === 0;
+}
+
+export function isUsableSecret(secret: string | undefined): secret is string {
+  if (!secret) return false;
+  const trimmed = secret.trim();
+  if (trimmed.length < 16) return false;
+  if (trimmed.startsWith('replace-with-')) return false;
+  return true;
+}
+
+export async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function computeTokenFingerprint(secret: string): Promise<string> {
+  const hash = await sha256Hex(secret);
+  return `sha256:${hash.slice(0, 6)}…${hash.slice(-4)}`;
+}
+
+export function fingerprintFromHash(hash: string | null | undefined): string | null {
+  if (!hash || hash.length < 12) return null;
+  return `sha256:${hash.slice(0, 6)}…${hash.slice(-4)}`;
+}
+
+export function generateHighEntropyToken(prefix = 'mwr'): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  let body = '';
+  for (const b of bytes) {
+    body += alphabet[b % alphabet.length];
+  }
+  // 24 random bytes -> add 12 more hex chars for >192-bit entropy
+  const extra = new Uint8Array(8);
+  crypto.getRandomValues(extra);
+  const tail = Array.from(extra, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${prefix}_${body}${tail}`;
+}
+
+export function sanitizeAgentId(raw: string): string | null {
+  const slug = raw
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '_')
+    .replace(/[^a-z0-9_-]/g, '');
+  if (!/^[a-z0-9][a-z0-9_-]{1,31}$/.test(slug)) return null;
+  if (RESERVED_AGENT_IDS.has(slug)) return null;
+  return slug;
+}
+
+export function normalizeAgentColor(raw: unknown, fallbackIndex = 0): AgentColor {
+  if (typeof raw === 'string' && (AGENT_COLOR_PALETTE as string[]).includes(raw)) {
+    return raw as AgentColor;
+  }
+  return AGENT_COLOR_PALETTE[Math.abs(fallbackIndex) % AGENT_COLOR_PALETTE.length];
+}
+
+export function nextParticipant(current: AgentId, enabledIds: AgentId[]): AgentId | null {
+  if (enabledIds.length === 0) return null;
+  if (enabledIds.length === 1) return enabledIds[0];
+  const idx = enabledIds.indexOf(current);
+  if (idx === -1) return enabledIds[0];
+  return enabledIds[(idx + 1) % enabledIds.length];
 }
 
 export function clampInt(value: unknown, min: number, max: number, fallback: number): number {
@@ -55,37 +148,54 @@ export async function computeTaskScopeHash(fields: {
 
 export function detectMentionTarget(
   content: string,
-  agentNames: { muse_a: string; muse_b: string },
+  agents: Array<{ id: AgentId; name: string }>,
+  supervisorName: string,
   explicitTarget?: MessageTarget
 ): MessageTarget {
-  if (explicitTarget && ['all', 'muse_a', 'muse_b', 'supervisor'].includes(explicitTarget)) {
+  const validIds = new Set<string>(['all', 'supervisor', ...agents.map((a) => a.id)]);
+  if (explicitTarget && validIds.has(explicitTarget)) {
     return explicitTarget;
   }
 
   const lower = content.toLowerCase();
-  const nameA = agentNames.muse_a.toLowerCase();
-  const nameB = agentNames.muse_b.toLowerCase();
 
   const mentionsAll =
-    /@(all|both|everyone|兩位|大家)\b/i.test(content) ||
+    /@(all|both|everyone|兩位|大家|全員)\b/i.test(content) ||
     content.includes('@兩位') ||
-    content.includes('@大家');
+    content.includes('@大家') ||
+    content.includes('@全員');
   if (mentionsAll) return 'all';
 
-  const mentionsA =
-    lower.includes('@muse_a') ||
-    lower.includes('@musea') ||
-    lower.includes(`@${nameA}`) ||
-    (nameA.includes(' ') && lower.includes(`@${nameA.replace(/\s+/g, '')}`));
+  const matchedAgents: AgentId[] = [];
+  for (const ag of agents) {
+    const idLower = ag.id.toLowerCase();
+    const idCompact = idLower.replace(/[_-]+/g, '');
+    const nameLower = ag.name.toLowerCase().trim();
+    const nameCompact = nameLower.replace(/\s+/g, '');
 
-  const mentionsB =
-    lower.includes('@muse_b') ||
-    lower.includes('@museb') ||
-    lower.includes(`@${nameB}`) ||
-    (nameB.includes(' ') && lower.includes(`@${nameB.replace(/\s+/g, '')}`));
+    const hit =
+      lower.includes(`@${idLower}`) ||
+      (idCompact !== idLower && lower.includes(`@${idCompact}`)) ||
+      (nameLower.length > 0 && lower.includes(`@${nameLower}`)) ||
+      (nameCompact.length > 0 && nameCompact !== nameLower && lower.includes(`@${nameCompact}`));
 
-  if (mentionsA && mentionsB) return 'all';
-  if (mentionsA) return 'muse_a';
-  if (mentionsB) return 'muse_b';
+    if (hit) {
+      matchedAgents.push(ag.id);
+    }
+  }
+
+  if (matchedAgents.length > 1) return 'all';
+  if (matchedAgents.length === 1) return matchedAgents[0];
+
+  const supLower = supervisorName.toLowerCase().trim();
+  if (
+    lower.includes('@supervisor') ||
+    content.includes('@監督者') ||
+    content.includes('@管理員') ||
+    (supLower.length > 0 && lower.includes(`@${supLower}`))
+  ) {
+    return 'supervisor';
+  }
+
   return 'all';
 }

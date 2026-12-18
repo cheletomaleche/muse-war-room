@@ -1,26 +1,6 @@
 import { verifyCloudflareAccessSupervisor } from './access-jwt';
-import type { AuthRole, Env } from './types';
+import type { Env } from './types';
 export { WarRoomDO } from './war-room';
-
-function timingSafeEquals(a: string, b: string): boolean {
-  const encoder = new TextEncoder();
-  const bufA = encoder.encode(a);
-  const bufB = encoder.encode(b);
-  if (bufA.byteLength !== bufB.byteLength) return false;
-  let diff = 0;
-  for (let i = 0; i < bufA.byteLength; i++) {
-    diff |= bufA[i] ^ bufB[i];
-  }
-  return diff === 0;
-}
-
-function isUsableSecret(secret: string | undefined): secret is string {
-  if (!secret) return false;
-  const trimmed = secret.trim();
-  if (trimmed.length < 16) return false;
-  if (trimmed.startsWith('replace-with-')) return false;
-  return true;
-}
 
 function extractRequestToken(request: Request): string | null {
   const auth = request.headers.get('Authorization');
@@ -31,29 +11,6 @@ function extractRequestToken(request: Request): string | null {
   const headerToken = request.headers.get('X-WarRoom-Token');
   if (headerToken && headerToken.trim()) {
     return headerToken.trim();
-  }
-  return null;
-}
-
-async function authenticateRequest(request: Request, env: Env): Promise<AuthRole | null> {
-  // 1. Optional Cloudflare Access (Zero Trust): verifies RS256 Cf-Access-Jwt-Assertion signature!
-  //    Never trusts raw Cf-Access-Authenticated-User-Email header alone.
-  if (await verifyCloudflareAccessSupervisor(request, env)) {
-    return 'supervisor';
-  }
-
-  // 2. Scoped Bearer / X-WarRoom-Token check (strict identity isolation)
-  const token = extractRequestToken(request);
-  if (!token) return null;
-
-  if (isUsableSecret(env.SUPERVISOR_TOKEN) && timingSafeEquals(token, env.SUPERVISOR_TOKEN)) {
-    return 'supervisor';
-  }
-  if (isUsableSecret(env.MUSE_A_TOKEN) && timingSafeEquals(token, env.MUSE_A_TOKEN)) {
-    return 'muse_a';
-  }
-  if (isUsableSecret(env.MUSE_B_TOKEN) && timingSafeEquals(token, env.MUSE_B_TOKEN)) {
-    return 'muse_b';
   }
   return null;
 }
@@ -103,40 +60,16 @@ export default {
       });
     }
 
-    // Check whoami for browser auto-login (CF Access JWT or stored token)
-    if (url.pathname === '/api/auth/check') {
-      const hasExplicitToken = Boolean(extractRequestToken(request));
-      const role = await authenticateRequest(request, env);
-      if (!role) {
-        return new Response(
-          JSON.stringify({
-            ok: false,
-            authenticated: false,
-            error: hasExplicitToken ? 'Token 無效，請重新確認' : undefined,
-          }),
-          {
-            status: hasExplicitToken ? 401 : 200,
-            headers: {
-              'content-type': 'application/json; charset=utf-8',
-              'cache-control': 'no-store',
-            },
-          }
-        );
-      }
-      return new Response(JSON.stringify({ ok: true, authenticated: true, role }), {
-        headers: {
-          'content-type': 'application/json; charset=utf-8',
-          'cache-control': 'no-store',
-        },
-      });
-    }
-
-    // All other /api/* requests enforce room ACL and route to WarRoomDO
+    // All /api/* requests enforce room ACL and delegate dynamic token verification to WarRoomDO
     if (url.pathname.startsWith('/api/')) {
       const roomId = resolveAllowedRoomId(env, url);
       if (!roomId) {
         return new Response(
-          JSON.stringify({ ok: false, error: 'Room is not in ALLOWED_ROOMS whitelist', code: 'ROOM_FORBIDDEN' }),
+          JSON.stringify({
+            ok: false,
+            error: 'Room is not in ALLOWED_ROOMS whitelist',
+            code: 'ROOM_FORBIDDEN',
+          }),
           {
             status: 403,
             headers: { 'content-type': 'application/json; charset=utf-8' },
@@ -144,48 +77,43 @@ export default {
         );
       }
 
-      const id = env.WAR_ROOM.idFromName(roomId);
-      const stub = env.WAR_ROOM.get(id);
+      // 1. Verify Cloudflare Access RS256 JWT at Worker edge (never trusts raw email header)
+      const cfAccessSupervisor = await verifyCloudflareAccessSupervisor(request, env);
+      const token = extractRequestToken(request);
+      const isAuthCheck = url.pathname === '/api/auth/check';
+      const isWsWithTicket = url.pathname === '/api/ws' && Boolean(url.searchParams.get('ticket'));
 
-      // WebSocket upgrades authenticate via one-time ?ticket=... inside the DO or verified auth
-      if (url.pathname === '/api/ws') {
-        const role = await authenticateRequest(request, env);
-        const ticket = url.searchParams.get('ticket');
-        if (!role && !ticket) {
-          return new Response(JSON.stringify({ ok: false, error: 'Unauthorized' }), {
-            status: 401,
-            headers: { 'content-type': 'application/json; charset=utf-8' },
-          });
-        }
-        const forwardedHeaders = new Headers(request.headers);
-        forwardedHeaders.delete('X-WarRoom-Role');
-        forwardedHeaders.set('X-WarRoom-Room-Id', roomId);
-        if (role) {
-          forwardedHeaders.set('X-WarRoom-Role', role);
-        }
-        return stub.fetch(
-          new Request(request.url, {
-            method: request.method,
-            headers: forwardedHeaders,
-          })
-        );
-      }
-
-      const role = await authenticateRequest(request, env);
-      if (!role) {
+      // Fast-reject completely unauthenticated API probes at edge before waking DO
+      if (!cfAccessSupervisor && !token && !isAuthCheck && !isWsWithTicket) {
         return new Response(
           JSON.stringify({ ok: false, error: 'Unauthorized: invalid or missing token' }),
           {
             status: 401,
-            headers: { 'content-type': 'application/json; charset=utf-8' },
+            headers: {
+              'content-type': 'application/json; charset=utf-8',
+              'cache-control': 'no-store',
+            },
           }
         );
       }
 
-      // Forward request with verified server-stamped role & roomId (strip any spoofed headers)
+      // Strip any externally spoofed internal headers before forwarding to WarRoomDO
       const forwardedHeaders = new Headers(request.headers);
-      forwardedHeaders.set('X-WarRoom-Role', role);
+      forwardedHeaders.delete('X-WarRoom-Role');
+      forwardedHeaders.delete('X-WarRoom-Room-Id');
+      forwardedHeaders.delete('X-WarRoom-Cf-Access');
+      forwardedHeaders.delete('X-WarRoom-Internal-Token');
+
       forwardedHeaders.set('X-WarRoom-Room-Id', roomId);
+      if (cfAccessSupervisor) {
+        forwardedHeaders.set('X-WarRoom-Cf-Access', '1');
+      }
+      if (token) {
+        forwardedHeaders.set('X-WarRoom-Internal-Token', token);
+      }
+
+      const id = env.WAR_ROOM.idFromName(roomId);
+      const stub = env.WAR_ROOM.get(id);
 
       const forwardedRequest = new Request(request.url, {
         method: request.method,

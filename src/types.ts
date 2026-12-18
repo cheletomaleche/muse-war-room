@@ -1,4 +1,4 @@
-export type AgentId = 'muse_a' | 'muse_b';
+export type AgentId = string;
 export type AuthRole = 'supervisor' | AgentId;
 export type SenderId = AuthRole | 'system';
 
@@ -20,7 +20,7 @@ export type MessageKind =
   | 'system'
   | 'pass';
 
-export type MessageTarget = 'all' | 'muse_a' | 'muse_b' | 'supervisor';
+export type MessageTarget = 'all' | 'supervisor' | AgentId;
 
 export type TaskStatus =
   | 'proposed'
@@ -33,20 +33,59 @@ export type TaskStatus =
 
 export type AgentActivityState = 'offline' | 'idle' | 'thinking' | 'working';
 
+export type AgentColor =
+  | 'teal'
+  | 'amber'
+  | 'indigo'
+  | 'rose'
+  | 'emerald'
+  | 'violet'
+  | 'sky'
+  | 'slate';
+
 export interface AgentPresence {
   id: AgentId;
   name: string;
   role: string;
+  color: AgentColor;
+  enabled: boolean;
   state: AgentActivityState;
   last_seen_at: number | null;
   cursor_msg_id: number;
   handled_turn_seq: number;
+  token_source: 'custom' | 'env' | 'none';
+  token_fingerprint: string | null;
+  token_updated_at: number | null;
+  sort_order: number;
+}
+
+export interface ViewerIdentity {
+  id: AuthRole;
+  name: string;
+  title: string;
+  role: string;
+  color: AgentColor | 'supervisor';
+  is_supervisor: boolean;
+}
+
+export interface TopicSummary {
+  id: string;
+  title: string;
+  phase: RoomPhase;
+  message_count: number;
+  task_count: number;
+  proposed_count: number;
+  created_at: number;
+  updated_at: number;
 }
 
 export interface RoomState {
   room_id: string;
   title: string;
   topic: string;
+  active_topic_id: string;
+  supervisor_name: string;
+  supervisor_title: string;
   mode: RoomMode;
   phase: RoomPhase;
   next_speaker: AgentId | null;
@@ -59,24 +98,36 @@ export interface RoomState {
   daily_dispatches_used: number;
   max_daily_dispatches: number;
   lease_minutes: number;
+  agent_order: AgentId[];
   agents: Record<AgentId, AgentPresence>;
+  topics: TopicSummary[];
   updated_at: number;
+}
+
+export interface MessageReplyMeta {
+  reply_to_id?: number;
+  reply_to_sender?: string;
+  reply_to_excerpt?: string;
+  ready_for_confirm?: boolean;
+  [key: string]: unknown;
 }
 
 export interface ChatMessage {
   id: number;
+  topic_id: string;
   sender: SenderId;
   sender_name: string;
   kind: MessageKind;
   content: string;
   target: MessageTarget;
   client_msg_id: string | null;
-  meta: Record<string, unknown> | null;
+  meta: MessageReplyMeta | null;
   created_at: number;
 }
 
 export interface TaskItem {
   id: string;
+  topic_id: string;
   title: string;
   description: string;
   forbidden: string;
@@ -103,7 +154,33 @@ export interface AuditEvent {
   created_at: number;
 }
 
+export interface SecurityStatus {
+  supervisor_token_configured: boolean;
+  supervisor_token_fingerprint: string | null;
+  supervisor_token_length: number;
+  cf_access_enabled: boolean;
+  allowed_rooms: string[];
+  env_fallbacks: {
+    muse_a: { configured: boolean; fingerprint: string | null };
+    muse_b: { configured: boolean; fingerprint: string | null };
+  };
+  members: Array<{
+    id: AgentId;
+    name: string;
+    role: string;
+    color: AgentColor;
+    enabled: boolean;
+    token_source: 'custom' | 'env' | 'none';
+    token_fingerprint: string | null;
+    token_updated_at: number | null;
+    last_seen_at: number | null;
+    state: AgentActivityState;
+  }>;
+}
+
 export interface RoomSnapshot {
+  me: ViewerIdentity;
+  topic_id: string;
   room: RoomState;
   messages: ChatMessage[];
   tasks: TaskItem[];
@@ -113,6 +190,7 @@ export interface RoomSnapshot {
 export interface PollResponse {
   ok: true;
   agent: AgentId;
+  topic_id: string;
   server_time: number;
   room: RoomState;
   should_wake: boolean;

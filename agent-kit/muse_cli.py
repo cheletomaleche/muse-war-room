@@ -88,7 +88,9 @@ def main():
     p_send = sub.add_parser("send", help="Post a message to the war room")
     p_send.add_argument("content", help="Message text")
     p_send.add_argument("--kind", default="chat", choices=["chat", "proposal", "update", "review"])
-    p_send.add_argument("--target", default=None, choices=["all", "muse_a", "muse_b", "supervisor"])
+    p_send.add_argument("--target", default=None, help="Target participant ID, supervisor, or all")
+    p_send.add_argument("--topic", default=None, help="Optional topic_id (defaults to active topic)")
+    p_send.add_argument("--reply-to", type=int, default=None, help="Optional message ID to quote/reply to")
     p_send.add_argument("--ready", action="store_true", help="Signal that discussion is ready for Supervisor confirmation")
     p_send.add_argument("--idempotency-key", default=None, help="Optional client_msg_id for safe retries")
 
@@ -96,11 +98,12 @@ def main():
 
     p_prop = sub.add_parser("propose-task", help="Propose a draft task for Supervisor approval")
     p_prop.add_argument("--title", required=True)
-    p_prop.add_argument("--assignee", required=True, choices=["muse_a", "muse_b"])
+    p_prop.add_argument("--assignee", required=True, help="Participant ID (e.g. muse_a, muse_b, muse_c)")
     p_prop.add_argument("--desc", default="")
     p_prop.add_argument("--forbidden", default="", help="Explicit forbidden actions (locked into scope_hash on confirm)")
     p_prop.add_argument("--deliverable", default="")
-    p_prop.add_argument("--reviewer", default=None, choices=["muse_a", "muse_b", "supervisor"])
+    p_prop.add_argument("--reviewer", default=None, help="Reviewer participant ID or supervisor")
+    p_prop.add_argument("--topic", default=None, help="Optional topic_id")
 
     p_upd = sub.add_parser("update-task", help="Update progress or status of an assigned/reviewed task")
     p_upd.add_argument("task_id", help="Task ID (e.g. T-001)")
@@ -138,6 +141,10 @@ def main():
         }
         if args.target:
             payload["target"] = args.target
+        if args.topic:
+            payload["topic_id"] = args.topic
+        if args.reply_to is not None:
+            payload["reply_to_id"] = args.reply_to
         res = api_request(args.url, args.token, "POST", "/api/messages", payload)
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif args.cmd == "pass":
@@ -153,6 +160,8 @@ def main():
         }
         if args.reviewer:
             payload["reviewer"] = args.reviewer
+        if args.topic:
+            payload["topic_id"] = args.topic
         res = api_request(args.url, args.token, "POST", "/api/tasks", payload)
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif args.cmd == "update-task":

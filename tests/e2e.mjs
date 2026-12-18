@@ -263,8 +263,136 @@ async function run() {
   }
   assert.equal(rateLimited, true, 'Agent exceeding 12 messages/min must hit 429 RATE_LIMITED');
 
+  // 13. Supervisor custom nickname + title badge & message quote + delete
+  const supProfile = await req('/api/room/settings', {
+    method: 'POST',
+    token: SUP_TOKEN,
+    body: { supervisor_name: '阿明', supervisor_title: '管理員' },
+  });
+  assert.equal(supProfile.status, 200);
+  assert.equal(supProfile.json.room.supervisor_name, '阿明');
+  assert.equal(supProfile.json.room.supervisor_title, '管理員');
+
+  const origMsg = await req('/api/messages', {
+    method: 'POST',
+    token: SUP_TOKEN,
+    body: { content: '這是原始指令，請引用這一段核對' },
+  });
+  assert.equal(origMsg.json.message.sender_name, '阿明');
+
+  const quotedMsg = await req('/api/messages', {
+    method: 'POST',
+    token: B_TOKEN,
+    body: { content: '收到，已引用原指令', reply_to_id: origMsg.json.message.id },
+  });
+  assert.equal(quotedMsg.status, 200);
+  assert.equal(quotedMsg.json.message.meta.reply_to_id, origMsg.json.message.id);
+  assert.equal(quotedMsg.json.message.meta.reply_to_sender, '阿明');
+
+  // Agent cannot delete messages (403); Supervisor can delete cleanly
+  const agentDelMsg = await req(`/api/messages/${quotedMsg.json.message.id}`, {
+    method: 'DELETE',
+    token: B_TOKEN,
+  });
+  assert.equal(agentDelMsg.status, 403);
+  const supDelMsg = await req(`/api/messages/${quotedMsg.json.message.id}`, {
+    method: 'DELETE',
+    token: SUP_TOKEN,
+  });
+  assert.equal(supDelMsg.status, 200);
+
+  // 14. Multi-topic tabs: independent isolated pages until Supervisor deletes
+  const defaultTopicId = supProfile.json.room.active_topic_id;
+  const newTopic = await req('/api/topics', {
+    method: 'POST',
+    token: SUP_TOKEN,
+    body: { title: '第二議題獨立頁' },
+  });
+  assert.equal(newTopic.status, 201);
+  const topic2Id = newTopic.json.topic_id;
+  assert.notEqual(topic2Id, defaultTopicId);
+  assert.equal(newTopic.json.tasks.length, 0, 'New topic must start with clean empty task board');
+
+  // Old topic messages & tasks must remain intact!
+  const oldSnap = await req(`/api/snapshot?topic=${defaultTopicId}`, { token: SUP_TOKEN });
+  assert.ok(oldSnap.json.tasks.length >= 2, 'Old topic tasks must persist untouched');
+  assert.ok(oldSnap.json.messages.length >= 2, 'Old topic messages must persist untouched');
+
+  // Agent cannot delete topic (403); Supervisor can delete topic 2
+  assert.equal(
+    (await req(`/api/topics/${topic2Id}`, { method: 'DELETE', token: B_TOKEN })).status,
+    403
+  );
+  const delTopic2 = await req(`/api/topics/${topic2Id}`, { method: 'DELETE', token: SUP_TOKEN });
+  assert.equal(delTopic2.status, 200);
+  assert.equal(delTopic2.json.active_topic_id, defaultTopicId);
+
+  // Cannot delete the very last remaining topic
+  const delLast = await req(`/api/topics/${defaultTopicId}`, { method: 'DELETE', token: SUP_TOKEN });
+  assert.equal(delLast.status, 400);
+  assert.equal(delLast.json.code, 'LAST_TOPIC');
+
+  // 15. Unlimited participants + role-aware login perspective
+  const addC = await req('/api/members', {
+    method: 'POST',
+    token: SUP_TOKEN,
+    body: { name: 'Muse C', role: '合規與法務', color: 'indigo' },
+  });
+  assert.equal(addC.status, 201);
+  const cId = addC.json.member.id;
+  const cToken = addC.json.one_time_token;
+  assert.ok(cToken && cToken.length >= 24, 'New member must receive high-entropy one-time token');
+
+  const cCheck = await req('/api/auth/check', { token: cToken });
+  assert.equal(cCheck.status, 200);
+  assert.equal(cCheck.json.authenticated, true);
+  assert.equal(cCheck.json.me.id, cId);
+  assert.equal(cCheck.json.me.is_supervisor, false);
+  assert.equal(cCheck.json.me.color, 'indigo');
+
+  // Non-supervisor cannot call security-status or member management
+  assert.equal((await req('/api/security-status', { token: cToken })).status, 403);
+  assert.equal((await req('/api/members', { method: 'POST', token: cToken, body: { name: 'Evil' } })).status, 403);
+
+  // 16. Dynamic token replacement immediately revokes old token and never leaks plaintext
+  const customBToken = 'custom-rotated-muse-b-secret-2026-xyz';
+  const rotateB = await req('/api/members/muse_b/token', {
+    method: 'POST',
+    token: SUP_TOKEN,
+    body: { mode: 'custom', custom_token: customBToken },
+  });
+  assert.equal(rotateB.status, 200);
+
+  // Old env MUSE_B_TOKEN MUST now fail with 401!
+  assert.equal(
+    (await req('/api/auth/check', { token: B_TOKEN })).status,
+    401,
+    'Old MUSE_B_TOKEN must be revoked immediately upon custom rotation'
+  );
+  // New rotated token MUST authenticate as muse_b!
+  const newBCheck = await req('/api/auth/check', { token: customBToken });
+  assert.equal(newBCheck.status, 200);
+  assert.equal(newBCheck.json.me.id, 'muse_b');
+
+  // 17. /api/security-status returns fingerprints ONLY, NEVER plaintext secrets
+  const secRes = await req('/api/security-status', { token: SUP_TOKEN });
+  assert.equal(secRes.status, 200);
+  assert.ok(!secRes.text.includes(SUP_TOKEN), 'security-status must never leak SUPERVISOR_TOKEN');
+  assert.ok(!secRes.text.includes(customBToken), 'security-status must never leak rotated token');
+  assert.ok(!secRes.text.includes(cToken), 'security-status must never leak member token');
+  assert.ok(secRes.json.security.supervisor_token_fingerprint.startsWith('sha256:'));
+
+  // Reset muse_b back to env fallback & verify original B_TOKEN works again
+  const resetB = await req('/api/members/muse_b/token', {
+    method: 'POST',
+    token: SUP_TOKEN,
+    body: { mode: 'reset_env' },
+  });
+  assert.equal(resetB.status, 200);
+  assert.equal((await req('/api/auth/check', { token: B_TOKEN })).status, 200);
+
   ws.close();
-  console.log(`[E2E] ALL HARDENED SECURITY & WORKFLOW TESTS PASSED! (${wsEvents.length} WS frames verified)`);
+  console.log(`[E2E] ALL 17 HARDENED SECURITY & WORKFLOW TESTS PASSED! (${wsEvents.length} WS frames verified)`);
 }
 
 run().catch((err) => {
