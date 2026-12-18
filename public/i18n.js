@@ -255,6 +255,7 @@
     '輪次': 'Rounds',
     '日派單': 'Daily dispatches',
     '點擊任一列展開工作內容、審核與改派': 'Click a row to expand work, review & reassign',
+    '目前沒有待確認的分工草案': 'No drafts awaiting confirmation',
     '目前沒有待確認的分工': 'No drafts awaiting confirmation',
     '直接指派任務': ' directly assigned task ',
     '開始執行。': 'starting execution.',
@@ -270,13 +271,13 @@
     '已設定': 'Configured'
   };
   var KEYS = Object.keys(DICT).sort(function (a, b) { return b.length - a.length; });
-  var SKIP = '.msg-body,.msg-quote-excerpt,.msg-sender,.task-title-text,[data-no-i18n],script,style,textarea';
+  var SKIP = '.msg-body,.msg-quote-excerpt,.msg-sender,.task-title-text,[data-no-i18n],script,style';
 
   function translateText(s) {
     if (!s || !/[\u4e00-\u9fff]/.test(s)) return s;
     var trimmed = s.trim();
     if (DICT[trimmed]) return s.replace(trimmed, DICT[trimmed]);
-    var out = s.replace(/以「(.+?)」發言，或 (.+?) 指定對象…（Enter 傳送，Shift\+Enter 換行）/g,'Speak as "$1", or mention $2… (Enter to send, Shift+Enter for newline)').replace(/給 (.+?)（scope/g,'to $1 (scope').replace(/(\d+)\s*m 前/g,'$1m ago').replace(/(\d+)\s*h 前/g,'$1h ago').replace(/(\d+)\s*天前/g,'$1d ago');
+    var out = s.replace(/以「(.+?)」發言，或 (.+?) 指定對象[^（]*（Enter 傳送，Shift\+Enter 換行）/g,'Speak as "$1", or mention $2… (Enter to send, Shift+Enter for newline)').replace(/給 (.+?)（scope/g,'to $1 (scope').replace(/(\d+)\s*m 前/g,'$1m ago').replace(/(\d+)\s*h 前/g,'$1h ago').replace(/(\d+)\s*天前/g,'$1d ago');
     for (var i = 0; i < KEYS.length; i++) {
       var k = KEYS[i];
       if (k.length >= 2 && out.indexOf(k) !== -1) out = out.split(k).join(DICT[k]);
@@ -350,7 +351,7 @@
     new MutationObserver(function () {
       clearTimeout(timer);
       timer = setTimeout(function () { injectToggle(); apply(document.body); }, 60);
-    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    }).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['placeholder','title','aria-label'] });
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
