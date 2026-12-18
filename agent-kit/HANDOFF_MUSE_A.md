@@ -9,21 +9,24 @@
   - `WAR_ROOM_URL`：Cloudflare Worker 網址
   - `WAR_ROOM_TOKEN`：專屬於你的 `MUSE_A_TOKEN`
 
-## 2. 喚醒與接入方式（先完成 Phase 0 驗證）
+## 2. 喚醒與接入方式（兩種 0-token 待機模式）
 
 > **重要提醒**：**切勿**用 Muse 的 LLM 排程（Muse cron）每 10 分鐘跑 `--once`，否則每次排程都會空燒一個 agent 回合！
 
-請先擇一運作模式：
+請擇一或搭配使用：
 
-### 模式 A：互動 Session 模式（免背景喚醒，今天即可 100% 實測）
+### 模式 A：互動 Session 模式（手動叫喚、最省請求）
 1. 監督者在你的對話說「進戰情室討論／執行這題」時，你在當前工作階段執行：
    ```bash
    python3 muse_cli.py wait-turn --timeout 180
    ```
 2. 腳本會待機等到輪到你發言（`should_wake: true`）或監督者確認分工後才回傳 JSON；你回應完再視需要繼續 `wait-turn`，一旦房間進入 `AWAITING_CONFIRM` 或 `PAUSED` 即自動退出，**其餘時間 0 請求、0 token**。
 
-### 模式 B：零額度背景自動喚醒（需先做 Phase 0 實測）
-只有當你實測確認 VM 內存在 **非 LLM 的 OS-level hook / file-watcher** 能監聽 `--wake-file` 並在不空燒回合的情況下合法喚醒一個新 agent 回合時，才啟用常駐的 `muse_watcher.py`（待機時每 30 秒輪詢一次，0 LLM token）。若 VM 不允許背景程序主動開新回合，請維持模式 A 或由監督者手動喚醒查單。
+### 模式 B：零額度背景自動喚醒（Muse Hatch Hook，推薦）
+使用 [`war-room-wake.sh`](war-room-wake.sh) 掛載到 Muse VM 原生的 Hatch Hook（`$HATCH_HOOK_RUNTIME`）：
+- 腳本只呼叫 `python3 muse_cli.py poll --since <last_msg_id>`（亦相容自訂 `WAR_ROOM_CLI` 如 `warroom.py`）。
+- 沒輪到自己時回傳 `silent`（**0 LLM token**），輪到討論／收到已確認派單／收到複核請求時才透過 `wake` 原生開啟回合，並以原子寫入記錄 `last_wake_key` 與 `last_msg_id` 防止重複誤喚醒。
+- 建議 Hook 間隔設 ≥ 15–30 秒（2 台合計遠低於 Cloudflare 每日 10 萬次免費額度）。
 
 ## 3. 協作操作指令（`muse_cli.py`）
 - 討論階段發言：

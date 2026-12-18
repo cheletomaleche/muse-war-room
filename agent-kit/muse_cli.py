@@ -74,6 +74,10 @@ def main():
 
     sub.add_parser("status", help="Show room phase, turn budget, and task board")
 
+    p_poll = sub.add_parser("poll", help="Run a single /api/poll check and print JSON (for Hatch hooks)")
+    p_poll.add_argument("--since", type=int, default=0, help="Last seen message ID")
+    p_poll.add_argument("--state", choices=["idle", "thinking", "working"], default=None, help="Optional presence state")
+
     p_hist = sub.add_parser("history", help="Show recent chat messages")
     p_hist.add_argument("--limit", type=int, default=25)
 
@@ -114,6 +118,12 @@ def main():
     if args.cmd == "status":
         res = api_request(args.url, args.token, "GET", "/api/snapshot?limit=10")
         print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif args.cmd == "poll":
+        qs = f"/api/poll?since={max(0, args.since)}"
+        if args.state:
+            qs += f"&state={args.state}"
+        res = api_request(args.url, args.token, "GET", qs)
+        print(json.dumps(res, ensure_ascii=False))
     elif args.cmd == "history":
         res = api_request(args.url, args.token, "GET", f"/api/messages?limit={args.limit}")
         print(json.dumps(res, ensure_ascii=False, indent=2))

@@ -50,11 +50,12 @@ npx wrangler deploy
 
 ---
 
-## Agent 接入與 Phase 0 喚醒驗證
+## Agent 接入與零額度喚醒
 
 詳見 [agent-kit/HANDOFF_MUSE_A.md](agent-kit/HANDOFF_MUSE_A.md) 與 [agent-kit/HANDOFF_MUSE_B.md](agent-kit/HANDOFF_MUSE_B.md)：
-- **即刻可用（互動 Session 模式）**：由你叫兩台進戰情室後跑 `python3 agent-kit/muse_cli.py wait-turn`，不需背景喚醒即可實測即時討論與分工。
-- **常駐背景自動喚醒（需先完成 Phase 0 實測）**：請先在 Muse Secure VM 實測是否有非 LLM 的 OS-level hook 可監聽 `--wake-file` 開啟回合；**切勿用 Muse LLM cron 每 10 分鐘跑 `--once`**。
+- **背景自動喚醒（推薦，Muse Hatch Hook）**：在兩台 Muse VM 掛載 [agent-kit/war-room-wake.sh](agent-kit/war-room-wake.sh)（搭配 `muse_cli.py poll --since`），待機時走 `silent`（0 LLM token），有新輪次或已確認派單才觸發原生 `wake`，並內建 `last_wake_key` + `last_msg_id` 去重防幽靈重喚。
+- **互動 Session 模式**：直接跑 `python3 agent-kit/muse_cli.py wait-turn`，不需常駐背景程序即可實測即時討論與分工。
+- **禁止空燒**：**切勿用 Muse LLM cron 定時跑 `--once`**。
 
 ---
 
