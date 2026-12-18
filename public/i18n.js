@@ -251,6 +251,28 @@
     '已開啟新議題分頁「': 'Opened new topic tab “',
     '語言 / Language': 'Language / 語言',
     '主戰情室': 'Main room',
+    '（監督者主密鑰）': ' (supervisor master key)',
+    'Cloudflare Secret 已加密啟用 · 長度': 'Cloudflare Secret encrypted & active · length',
+    '字元': 'chars',
+    '尚未於 Cloudflare 設定': 'Not yet set in Cloudflare',
+    '（Cloudflare Secret 備援）': ' (Cloudflare Secret fallback)',
+    '（RS256 JWT 驗簽）': ' (RS256 JWT verification)',
+    '已啟用零信任簽章驗證': 'Zero-trust signature verification enabled',
+    '未啟用（目前採獨立 Token 認證）': 'Not enabled (using standalone token auth)',
+    '房間白名單 ACL': 'Room whitelist ACL',
+    '僅白名單內房間可建立連線與寫入資料': 'Only whitelisted rooms can connect and write data',
+    '（部署用）': ' (for deployment)',
+    '基於最小權限原則，絕不存於戰情室 Worker 或瀏覽器': 'Least-privilege: never stored in the war-room Worker or browser',
+    '僅於 Cloudflare 後台管理': 'Managed only in the Cloudflare dashboard',
+    'Token 無效或已停用': 'Token invalid or disabled',
+    '已匯出戰情室完整 JSON': 'Full war-room JSON exported',
+    '已換發新密鑰並自動填入下方指令！': 'New key issued and auto-filled into the instructions below!',
+    '已複製「人類網頁邀請範本」': 'Copied “human web invite template”',
+    '已複製「人類網頁邀請訊息（含 Token）」': 'Copied “human web invite (with token)”',
+    '已複製新 Token 到剪貼簿': 'New token copied to clipboard',
+    '已複製新 Token': 'New token copied',
+    '已複製本機產生的隨機密鑰': 'Locally generated random key copied',
+    '（請妥善保存，勿轉貼到公開群組）': '(Keep it safe — never post it in public groups.)',
     '啟用中': 'Enabled',
     '停用中': 'Disabled',
     '最後上線：': 'Last online: ',
@@ -283,7 +305,7 @@
     if (!s || !/[\u4e00-\u9fff]/.test(s)) return s;
     var trimmed = s.trim();
     if (DICT[trimmed]) return s.replace(trimmed, DICT[trimmed]);
-    var out = s.replace(/以「(.+?)」發言，或 (.+?) 指定對象[^（]*（Enter 傳送，Shift\+Enter 換行）/g,'Speak as "$1", or mention $2… (Enter to send, Shift+Enter for newline)').replace(/給 (.+?)（scope/g,'to $1 (scope').replace(/(\d+)\s*m 前/g,'$1m ago').replace(/(\d+)\s*h 前/g,'$1h ago').replace(/(\d+)\s*天前/g,'$1d ago');
+    var out = s.replace(/ 與 /g,' and ').replace(/以「(.+?)」發言，或 (.+?) 指定對象[^（]*（Enter 傳送，Shift\+Enter 換行）/g,'Speak as "$1", or mention $2… (Enter to send, Shift+Enter for newline)').replace(/給 (.+?)（scope/g,'to $1 (scope').replace(/(\d+)\s*m 前/g,'$1m ago').replace(/(\d+)\s*h 前/g,'$1h ago').replace(/(\d+)\s*天前/g,'$1d ago');
     for (var i = 0; i < KEYS.length; i++) {
       var k = KEYS[i];
       if (k.length >= 2 && out.indexOf(k) !== -1) out = out.split(k).join(DICT[k]);
