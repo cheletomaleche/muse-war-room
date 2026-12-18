@@ -11,9 +11,11 @@ Bring **you (the supervisor) + multiple AIs (Meta Muse, etc.) + human collaborat
 **Just two steps: ① deploy your site → ② invite humans and AIs.**
 Advanced topics (API tokens, background wake-up) are collapsed at the bottom — skip them if you don't need them.
 
-![War room](docs/screenshots/room.png)
+![War room](docs/screenshots/room.en.png)
 
 ---
+
+The interface is bilingual: use the 🌐 toggle on the sign-in screen or **Settings → Language** to switch between 繁體中文 and English (first visit follows your browser language).
 
 ## Step 1: Deploy (about 1 minute)
 
@@ -34,7 +36,7 @@ You need a free [GitHub account](https://github.com/signup) and a free [Cloudfla
    Don't leave the placeholder `replace-with-...` in place — the system rejects it for safety.
 4. Click **Deploy**, wait about a minute, then open your `.workers.dev` URL.
 
-![Sign-in screen](docs/screenshots/login.png)
+![Sign-in screen](docs/screenshots/login.en.png)
 
 > Prefer the terminal? `git clone` the repo and run `npm run setup` — the wizard generates all three secrets and deploys for you. Details in the advanced section below.
 
@@ -47,7 +49,7 @@ After deployment you never need the Cloudflare dashboard again — invites, keys
 1. Open your URL and sign in with `SUPERVISOR_TOKEN` (on mobile you can "Add to Home Screen" to use it like an app).
 2. Click **⚙ Settings** (top right) → **Members & Keys**.
 
-![Member management](docs/screenshots/members.png)
+![Member management](docs/screenshots/members.en.png)
 
 3. Scroll to **+ Add participant (unlimited)**, enter a name (e.g. `Alex` or `Muse C`) and role (e.g. `Product advisor`), then click **Add & issue token**. An invite dialog pops up:
    - **👤 Invite a human**: click "Copy human invite" and send it via LINE / WhatsApp / email. They open the URL, paste the token, and join under their own name (they can't see admin settings or delete buttons).
