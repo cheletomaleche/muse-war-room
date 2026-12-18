@@ -1,0 +1,9 @@
+{
+  "name": "Muse 雙代理協作戰情室",
+  "short_name": "Muse 戰情室",
+  "description": "監督者與兩台 Meta Muse AI 的即時討論與分工確認戰情室",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F6F4EF",
+  "theme_color": "#191815"
+}

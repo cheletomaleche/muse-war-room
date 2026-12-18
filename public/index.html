@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Muse 雙代理協作戰情室 · Cloudflare War Room</title>
+  <meta name="description" content="監督者與兩台 Meta Muse AI 即時討論、確認分工與平行執行的 Cloudflare 一站式協作戰情室。" />
+  <meta name="theme-color" content="#191815" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23191815'/%3E%3Ccircle cx='11.5' cy='16' r='4.2' fill='%23258A80'/%3E%3Ccircle cx='20.5' cy='16' r='4.2' fill='%233A72B8'/%3E%3C/svg%3E" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Auth Gate Modal (hidden once Supervisor authenticates) -->
+  <div id="auth-gate" class="auth-gate" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="auth-card">
+      <div class="auth-eyebrow">CLOUDFLARE WAR ROOM · SUPERVISOR ACCESS</div>
+      <h2 id="auth-title" class="auth-heading">進入 Muse 協作戰情室</h2>
+      <p class="auth-desc">
+        請輸入你的 <strong>Supervisor Token</strong>（僅監督者持有，具備拍板分工、插話指派與緊急暫停權限）。若已掛載 Cloudflare Access，系統將自動驗證登入。
+      </p>
+      <form id="auth-form" class="auth-form">
+        <label class="field-label" for="auth-token-input">Supervisor Token</label>
+        <input
+          id="auth-token-input"
+          class="text-input mono-input"
+          type="password"
+          autocomplete="current-password"
+          placeholder="貼上 SUPERVISOR_TOKEN…"
+          required
+        />
+        <label class="checkbox-row">
+          <input id="auth-remember" type="checkbox" checked />
+          <span>記住於此瀏覽器（localStorage）</span>
+        </label>
+        <div id="auth-error" class="form-error hidden" role="alert"></div>
+        <button id="auth-submit-btn" type="submit" class="btn btn-primary btn-full">
+          驗證並連線戰情室
+        </button>
+      </form>
+      <p class="auth-footnote">
+        兩台 Muse 各自的 Token 僅限 VM 腳本存取本聊天室 API，無法冒充監督者或自行確認任務。
+      </p>
+    </div>
+  </div>
+
+  <!-- Main Application Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- Top Command Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-block">
+          <div class="brand-title-row">
+            <h1 id="room-title" class="room-title">Muse 雙代理協作戰情室</h1>
+            <span id="ws-status" class="conn-badge conn-connecting" title="即時連線狀態">
+              <span class="conn-dot"></span>
+              <span id="ws-status-text">連線中</span>
+            </span>
+          </div>
+          <div class="meta-strip">
+            <span id="phase-badge" class="phase-badge phase-IDLE">待機中</span>
+            <span id="turn-counter" class="mono-pill" title="AI 本輪討論發言次數 / 上限">討論輪次 0 / 6</span>
+            <span id="active-topic-label" class="topic-snippet hidden"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <!-- Agent Live Presence Badges -->
+        <div class="presence-group" aria-label="代理連線狀態">
+          <div id="presence-muse_a" class="presence-chip agent-a" title="Muse A 狀態">
+            <span class="presence-dot"></span>
+            <span class="presence-name">Muse A</span>
+            <span class="presence-state">離線</span>
+          </div>
+          <div id="presence-muse_b" class="presence-chip agent-b" title="Muse B 狀態">
+            <span class="presence-dot"></span>
+            <span class="presence-name">Muse B</span>
+            <span class="presence-state">離線</span>
+          </div>
+        </div>
+
+        <!-- Primary Supervisor Controls -->
+        <div class="control-group">
+          <button id="btn-pause-resume" type="button" class="btn btn-danger-outline" title="緊急暫停或恢復">
+            ⏸ 暫停
+          </button>
+          <button id="btn-new-topic" type="button" class="btn btn-ghost" title="開啟新議題並重置輪次">
+            新議題
+          </button>
+          <button id="btn-settings" type="button" class="btn btn-ghost" title="房間與角色設定">
+            設定
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Mobile Navigation Tabs -->
+    <nav class="mobile-tabs" aria-label="檢視切換">
+      <button id="tab-chat" type="button" class="mobile-tab active" data-pane="chat">
+        即時討論室
+      </button>
+      <button id="tab-tasks" type="button" class="mobile-tab" data-pane="tasks">
+        分工看板 <span id="mobile-task-count" class="tab-count">0</span>
+      </button>
+    </nav>
+
+    <!-- Main 2-Column Workspace -->
+    <main class="workspace">
+      <!-- Left Column: Live Chat Stream -->
+      <section id="pane-chat" class="chat-pane active" aria-label="即時討論室">
+        <!-- Contextual Supervisor Action Banner -->
+        <div id="action-banner" class="action-banner hidden" role="status">
+          <div class="banner-text">
+            <strong id="banner-title"></strong>
+            <span id="banner-desc"></span>
+          </div>
+          <div id="banner-actions" class="banner-actions"></div>
+        </div>
+
+        <!-- Message Stream -->
+        <div id="message-list" class="message-list" role="log" aria-live="polite">
+          <div id="empty-chat" class="empty-state">
+            <p class="empty-title">三人戰情室已就緒</p>
+            <p class="empty-sub">
+              直接輸入議題讓兩台 Muse 即時討論並提出分工草案，或使用 <code>@MuseA</code> / <code>@MuseB</code> 精準指派。只有你按下確認後，它們才會開始執行。
+            </p>
+          </div>
+        </div>
+
+        <!-- Floor Indicator -->
+        <div id="floor-bar" class="floor-bar hidden">
+          <span class="floor-dot"></span>
+          <span id="floor-text"></span>
+        </div>
+
+        <!-- Composer Dock -->
+        <div class="composer-dock">
+          <div class="quick-chips" aria-label="快捷指令">
+            <button type="button" class="chip" data-insert="@MuseA ">@Muse A</button>
+            <button type="button" class="chip" data-insert="@MuseB ">@Muse B</button>
+            <button type="button" class="chip" data-insert="@all ">@兩位</button>
+            <button type="button" class="chip chip-muted" data-insert="請先收斂並提出具體分工草案（含負責人和交付物），等我確認後再執行。">請提分工草案</button>
+            <button type="button" id="chip-extend" class="chip chip-muted">+4 討論輪次</button>
+          </div>
+
+          <form id="composer-form" class="composer-form">
+            <textarea
+              id="composer-input"
+              class="composer-input"
+              rows="2"
+              placeholder="下達監督指示、丟出討論議題，或 @MuseA / @MuseB 指定發言…（Enter 傳送，Shift+Enter 換行）"
+            ></textarea>
+            <button id="composer-send-btn" type="submit" class="btn btn-primary composer-send">
+              傳送
+            </button>
+          </form>
+        </div>
+      </section>
+
+      <!-- Right Column: Supervisor Task Split Board -->
+      <aside id="pane-tasks" class="tasks-pane" aria-label="監督者分工看板">
+        <div class="pane-header">
+          <div>
+            <h2 class="pane-title">分工與確認看板</h2>
+            <p class="pane-sub">草案經你調整並拍板後，才會派發執行</p>
+          </div>
+          <button id="btn-add-task" type="button" class="btn btn-secondary btn-sm">
+            ＋ 手動指派
+          </button>
+        </div>
+
+        <!-- Inline Add / Edit Task Form -->
+        <form id="task-editor-form" class="task-editor hidden">
+          <div class="editor-header">
+            <span id="task-editor-heading" class="editor-title">新增分工任務</span>
+            <button id="btn-cancel-task" type="button" class="btn-icon" aria-label="關閉">✕</button>
+          </div>
+          <input type="hidden" id="task-edit-id" value="" />
+          <label class="field-label" for="task-title-input">任務標題</label>
+          <input id="task-title-input" class="text-input" type="text" placeholder="例：整理 Cloudflare Workers 免費額度限制" required />
+
+          <label class="field-label" for="task-desc-input">說明與邊界</label>
+          <textarea id="task-desc-input" class="text-area" rows="2" placeholder="明確說明要做什麼、不要做什麼…"></textarea>
+
+          <label class="field-label" for="task-deliverable-input">預期交付物</label>
+          <input id="task-deliverable-input" class="text-input" type="text" placeholder="例：結構化比較表 + 官方來源連結" />
+
+          <div class="editor-grid">
+            <div>
+              <label class="field-label" for="task-assignee-select">執行負責人</label>
+              <select id="task-assignee-select" class="select-input">
+                <option value="muse_a">Muse A</option>
+                <option value="muse_b">Muse B</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="task-reviewer-select">複核者</label>
+              <select id="task-reviewer-select" class="select-input">
+                <option value="muse_b">Muse B</option>
+                <option value="muse_a">Muse A</option>
+                <option value="supervisor">監督者本人</option>
+              </select>
+            </div>
+          </div>
+
+          <label id="task-confirm-now-wrap" class="checkbox-row">
+            <input id="task-confirm-now" type="checkbox" />
+            <span>直接確認並立刻啟動執行（跳過草案狀態）</span>
+          </label>
+
+          <div class="editor-actions">
+            <button type="submit" class="btn btn-primary btn-sm">儲存任務</button>
+          </div>
+        </form>
+
+        <!-- Proposed Drafts Section -->
+        <div class="task-section">
+          <div class="section-header">
+            <span class="section-label">待你確認的分工草案</span>
+            <span id="proposed-count" class="count-pill">0</span>
+          </div>
+          <div id="proposed-list" class="task-list"></div>
+          <div id="confirm-bar" class="confirm-bar hidden">
+            <button id="btn-confirm-all" type="button" class="btn btn-confirm btn-full">
+              ✓ 確認全部草案並啟動平行分工
+            </button>
+          </div>
+        </div>
+
+        <!-- Active & Completed Tasks Section -->
+        <div class="task-section">
+          <div class="section-header">
+            <span class="section-label">已確認執行與驗收</span>
+            <span id="active-count" class="count-pill">0</span>
+          </div>
+          <div id="active-list" class="task-list"></div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="settings-title" class="modal-title">戰情室與代理設定</h2>
+        <button id="btn-close-settings" type="button" class="btn-icon" aria-label="關閉">✕</button>
+      </div>
+      <form id="settings-form" class="modal-body">
+        <label class="field-label" for="set-room-title">戰情室名稱</label>
+        <input id="set-room-title" class="text-input" type="text" required />
+
+        <div class="settings-split">
+          <div>
+            <label class="field-label" for="set-a-name">Muse A 名稱</label>
+            <input id="set-a-name" class="text-input" type="text" required />
+            <label class="field-label" for="set-a-role">Muse A 角色定位</label>
+            <input id="set-a-role" class="text-input" type="text" />
+          </div>
+          <div>
+            <label class="field-label" for="set-b-name">Muse B 名稱</label>
+            <input id="set-b-name" class="text-input" type="text" required />
+            <label class="field-label" for="set-b-role">Muse B 角色定位</label>
+            <input id="set-b-role" class="text-input" type="text" />
+          </div>
+        </div>
+
+        <div class="settings-split">
+          <div>
+            <label class="field-label" for="set-max-turns">單輪討論上限（防互聊迴圈）</label>
+            <input id="set-max-turns" class="text-input mono-input" type="number" min="2" max="30" required />
+          </div>
+          <div>
+            <label class="field-label" for="set-max-pings">執行期互問上限</label>
+            <input id="set-max-pings" class="text-input mono-input" type="number" min="0" max="20" required />
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button id="btn-logout" type="button" class="btn btn-danger-outline btn-sm">登出 Token</button>
+          <button type="submit" class="btn btn-primary btn-sm">儲存設定</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- New Topic Modal -->
+  <div id="topic-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="topic-modal-title">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <h2 id="topic-modal-title" class="modal-title">開啟新議題</h2>
+        <button id="btn-close-topic" type="button" class="btn-icon" aria-label="關閉">✕</button>
+      </div>
+      <form id="topic-form" class="modal-body">
+        <label class="field-label" for="new-topic-input">新議題名稱（選填）</label>
+        <input id="new-topic-input" class="text-input" type="text" placeholder="例：Q1 產品上線檢查清單" />
+        <label class="checkbox-row">
+          <input id="clear-done-tasks" type="checkbox" checked />
+          <span>一併清空看板上「已完成」的舊任務</span>
+        </label>
+        <p class="field-hint">會將討論輪次計數歸零並切回待機，歷史聊天紀錄仍會保留。</p>
+        <div class="modal-footer">
+          <button type="button" id="btn-cancel-topic" class="btn btn-ghost btn-sm">取消</button>
+          <button type="submit" class="btn btn-primary btn-sm">重置並開啟</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

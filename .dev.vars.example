@@ -1,0 +1,13 @@
+# Copy this file to .dev.vars for local development (`npm run dev`).
+# In production on Cloudflare, NEVER commit secrets; set them with:
+#   npx wrangler secret put SUPERVISOR_TOKEN
+#   npx wrangler secret put MUSE_A_TOKEN
+#   npx wrangler secret put MUSE_B_TOKEN
+
+SUPERVISOR_TOKEN=replace-with-strong-supervisor-token
+MUSE_A_TOKEN=replace-with-strong-muse-a-token
+MUSE_B_TOKEN=replace-with-strong-muse-b-token
+
+# Optional: if you put Cloudflare Access (Zero Trust) in front of the Worker,
+# set your authorized email so browser requests from Cloudflare Access log in automatically.
+# CF_ACCESS_ALLOWED_EMAIL=you@example.com

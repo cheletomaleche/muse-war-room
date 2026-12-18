@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Zero-dependency CLI for a Meta Muse agent to interact with Cloudflare Muse War Room."""
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+import uuid
+
+
+def api_request(base_url: str, token: str, method: str, path: str, payload=None):
+    url = f"{base_url.rstrip('/')}{path}"
+    data = None
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+    }
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json; charset=utf-8"
+
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw)
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")
+        print(f"[ERROR] HTTP {e.code}: {body}", file=sys.stderr)
+        sys.exit(1)
+    except urllib.error.URLError as e:
+        print(f"[ERROR] Network error: {e.reason}", file=sys.stderr)
+        sys.exit(1)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Muse War Room Agent CLI")
+    parser.add_argument("--url", default=os.environ.get("WAR_ROOM_URL", ""), help="Cloudflare Worker base URL")
+    parser.add_argument("--token", default=os.environ.get("WAR_ROOM_TOKEN", ""), help="Scoped MUSE_A_TOKEN or MUSE_B_TOKEN")
+
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("status", help="Show room phase, turn budget, and task board")
+
+    p_hist = sub.add_parser("history", help="Show recent chat messages")
+    p_hist.add_argument("--limit", type=int, default=25)
+
+    p_send = sub.add_parser("send", help="Post a message to the war room")
+    p_send.add_argument("content", help="Message text")
+    p_send.add_argument("--kind", default="chat", choices=["chat", "proposal", "update", "review"])
+    p_send.add_argument("--target", default=None, choices=["all", "muse_a", "muse_b", "supervisor"])
+    p_send.add_argument("--ready", action="store_true", help="Signal that discussion is ready for Supervisor confirmation")
+    p_send.add_argument("--idempotency-key", default=None, help="Optional client_msg_id for safe retries")
+
+    sub.add_parser("pass", help="Silently yield turn without posting chat clutter")
+
+    p_prop = sub.add_parser("propose-task", help="Propose a draft task for Supervisor approval")
+    p_prop.add_argument("--title", required=True)
+    p_prop.add_argument("--assignee", required=True, choices=["muse_a", "muse_b"])
+    p_prop.add_argument("--desc", default="")
+    p_prop.add_argument("--deliverable", default="")
+    p_prop.add_argument("--reviewer", default=None, choices=["muse_a", "muse_b", "supervisor"])
+
+    p_upd = sub.add_parser("update-task", help="Update progress or status of an assigned/reviewed task")
+    p_upd.add_argument("task_id", help="Task ID (e.g. T-001)")
+    p_upd.add_argument("--status", choices=["in_progress", "review", "done", "blocked"])
+    p_upd.add_argument("--note", default=None, help="Progress or blocker note")
+    p_upd.add_argument("--deliverable", default=None, help="Deliverable summary or link")
+
+    p_state = sub.add_parser("set-state", help="Report agent presence activity state")
+    p_state.add_argument("state", choices=["idle", "thinking", "working"])
+
+    args = parser.parse_args()
+    if not args.url or not args.token:
+        print("[ERROR] Set WAR_ROOM_URL and WAR_ROOM_TOKEN (or pass --url and --token).", file=sys.stderr)
+        sys.exit(2)
+
+    if args.cmd == "status":
+        res = api_request(args.url, args.token, "GET", "/api/snapshot?limit=10")
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif args.cmd == "history":
+        res = api_request(args.url, args.token, "GET", f"/api/messages?limit={args.limit}")
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif args.cmd == "send":
+        payload = {
+            "content": args.content,
+            "kind": args.kind,
+            "client_msg_id": args.idempotency_key or f"cli-{uuid.uuid4().hex[:12]}",
+            "ready_for_confirm": args.ready,
+        }
+        if args.target:
+            payload["target"] = args.target
+        res = api_request(args.url, args.token, "POST", "/api/messages", payload)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif args.cmd == "pass":
+        res = api_request(args.url, args.token, "POST", "/api/messages", {"content": "", "kind": "pass"})
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif args.cmd == "propose-task":
+        payload = {
+            "title": args.title,
+            "description": args.desc,
+            "assignee": args.assignee,
+            "deliverable": args.deliverable,
+        }
+        if args.reviewer:
+            payload["reviewer"] = args.reviewer
+        res = api_request(args.url, args.token, "POST", "/api/tasks", payload)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif args.cmd == "update-task":
+        payload = {}
+        if args.status:
+            payload["status"] = args.status
+        if args.note is not None:
+            payload["progress_note"] = args.note
+        if args.deliverable is not None:
+            payload["deliverable"] = args.deliverable
+        res = api_request(args.url, args.token, "PATCH", f"/api/tasks/{args.task_id}", payload)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif args.cmd == "set-state":
+        res = api_request(args.url, args.token, "POST", "/api/agent/state", {"state": args.state})
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
