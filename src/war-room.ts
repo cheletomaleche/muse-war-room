@@ -752,6 +752,16 @@ export class WarRoomDO extends DurableObject<Env> {
     return rows.map((r) => this.mapMessage(r));
   }
 
+  private getAllMessages(limit = 1000): ChatMessage[] {
+    const rows = this.sql
+      .exec(
+        `SELECT * FROM (SELECT * FROM messages ORDER BY id DESC LIMIT ?) ORDER BY id ASC`,
+        limit
+      )
+      .toArray() as unknown as MessageRow[];
+    return rows.map((r) => this.mapMessage(r));
+  }
+
   private getMessageById(id: number): ChatMessage | null {
     const rows = this.sql
       .exec(`SELECT * FROM messages WHERE id = ?`, id)
@@ -875,13 +885,29 @@ export class WarRoomDO extends DurableObject<Env> {
     opts?: { supervisorOnly?: boolean }
   ): void {
     const frame = JSON.stringify({ type, payload, server_time: Date.now() });
+    const enabledIds = new Set(this.getEnabledAgentIds());
     for (const ws of this.ctx.getWebSockets()) {
+      const tags = this.ctx.getTags(ws);
       if (opts?.supervisorOnly) {
-        const tags = this.ctx.getTags(ws);
         if (!tags.includes('supervisor')) continue;
+      } else if (!tags.includes('supervisor') && !tags.some((t) => enabledIds.has(t))) {
+        // Disabled/removed members keep no read access, even if their
+        // socket has not finished closing yet.
+        continue;
       }
       try {
         ws.send(frame);
+      } catch {
+        // Ignore stale sockets
+      }
+    }
+  }
+
+  private closeMemberSockets(memberId: AgentId, reason: string): void {
+        for (const ws of this.ctx.getWebSockets(memberId)) {
+      try {
+        ws.send(JSON.stringify({ type: 'force_disconnect', payload: { reason } }));
+        ws.close(1000, reason);
       } catch {
         // Ignore stale sockets
       }
@@ -2520,6 +2546,25 @@ export class WarRoomDO extends DurableObject<Env> {
     return jsonResponse({ ok: true, security: status });
   }
 
+  private async isTokenAlreadyInUse(plainToken: string): Promise<boolean> {
+    const candidate = plainToken.trim();
+    if (
+      isUsableSecret(this.env.SUPERVISOR_TOKEN) &&
+      timingSafeEquals(candidate, this.env.SUPERVISOR_TOKEN.trim())
+    ) {
+      return true;
+    }
+    for (const id of ['muse_a', 'muse_b'] as AgentId[]) {
+      const envToken = this.getEnvFallbackToken(id);
+      if (envToken && timingSafeEquals(candidate, envToken)) return true;
+    }
+    const candidateHash = await sha256Hex(candidate);
+    for (const ag of this.getAgentRowList()) {
+      if (ag.token_hash && timingSafeEquals(candidateHash, ag.token_hash)) return true;
+    }
+    return false;
+  }
+
   private async handleCreateMember(request: Request): Promise<Response> {
     const body = (await request.json().catch(() => null)) as {
       id?: string;
@@ -2567,6 +2612,13 @@ export class WarRoomDO extends DurableObject<Env> {
         return errorResponse('自訂 Token 至少需 16 字元且不可使用範本字串', 400, 'WEAK_TOKEN');
       }
       plainToken = body.custom_token.trim();
+      if (await this.isTokenAlreadyInUse(plainToken)) {
+        return errorResponse(
+          '此 Token 已被管理者或其他與會者使用，請換一組',
+          409,
+          'TOKEN_IN_USE'
+        );
+      }
     } else {
       plainToken = generateHighEntropyToken(id.slice(0, 8));
     }
@@ -2650,6 +2702,7 @@ export class WarRoomDO extends DurableObject<Env> {
 
     if (nextEnabled === 0) {
       this.sql.exec(`DELETE FROM ws_tickets WHERE role = ?`, memberId);
+      this.closeMemberSockets(memberId, 'Member disabled');
     }
 
     this.recordAudit('supervisor', 'member_updated', null, {
@@ -2689,6 +2742,7 @@ export class WarRoomDO extends DurableObject<Env> {
         memberId
       );
       this.sql.exec(`DELETE FROM ws_tickets WHERE role = ?`, memberId);
+      this.closeMemberSockets(memberId, 'Token reset');
       this.recordAudit('supervisor', 'member_token_reset_to_env', null, { member_id: memberId });
       const room = this.buildRoomState();
       this.broadcast('room_state', room);
@@ -2706,6 +2760,13 @@ export class WarRoomDO extends DurableObject<Env> {
         return errorResponse('新 Token 至少需 16 字元且不可使用範本字串', 400, 'WEAK_TOKEN');
       }
       plainToken = body.custom_token.trim();
+      if (await this.isTokenAlreadyInUse(plainToken)) {
+        return errorResponse(
+          '此 Token 已被管理者或其他與會者使用，請換一組',
+          409,
+          'TOKEN_IN_USE'
+        );
+      }
     } else {
       plainToken = generateHighEntropyToken(memberId.slice(0, 8));
     }
@@ -2721,6 +2782,7 @@ export class WarRoomDO extends DurableObject<Env> {
       memberId
     );
     this.sql.exec(`DELETE FROM ws_tickets WHERE role = ?`, memberId);
+    this.closeMemberSockets(memberId, 'Token rotated');
 
     this.recordAudit('supervisor', 'member_token_rotated', null, {
       member_id: memberId,
@@ -2751,6 +2813,7 @@ export class WarRoomDO extends DurableObject<Env> {
 
     this.sql.exec(`DELETE FROM agents WHERE id = ?`, memberId);
     this.sql.exec(`DELETE FROM ws_tickets WHERE role = ?`, memberId);
+    this.closeMemberSockets(memberId, 'Member removed');
     delete this.liveSeenAt[memberId];
     delete this.lastPersistedSeenAt[memberId];
 
@@ -2845,6 +2908,78 @@ export class WarRoomDO extends DurableObject<Env> {
     });
 
     return jsonResponse({ ok: true, room: this.buildRoomState() });
+  }
+
+
+  private handleExportConversation(url: URL): Response {
+    const format = url.searchParams.get('format') === 'txt' ? 'txt' : 'md';
+    const topicParam = url.searchParams.get('topic') || undefined;
+    const meta = this.getMetaRow();
+    const topics = this.buildTopicSummaries().filter(
+      (t) => !topicParam || t.id === topicParam
+    );
+    if (topicParam && topics.length === 0) {
+      return errorResponse(`Topic ${topicParam} not found`, 404, 'NOT_FOUND');
+    }
+    const messages = topicParam
+      ? this.getMessages(10000, 0, topicParam)
+      : this.getAllMessages(10000);
+    const tasks = this.getTasks('all').filter(
+      (t) => !topicParam || t.topic_id === topicParam
+    );
+    const fmtTime = (ms: number) =>
+      new Intl.DateTimeFormat('zh-TW', {
+        timeZone: 'Asia/Taipei',
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+      }).format(new Date(ms));
+    const lines: string[] = [];
+    if (format === 'md') {
+      lines.push(`# ${meta.title} — 對話匯出`, '');
+      lines.push(`- 匯出時間：${fmtTime(Date.now())}（Asia/Taipei）`);
+      lines.push(`- 範圍：${topicParam ? topics[0].title : '全部議題'}（${messages.length} 則訊息）`, '');
+    } else {
+      lines.push(`${meta.title} — 對話匯出`);
+      lines.push(`匯出時間：${fmtTime(Date.now())}（Asia/Taipei）`);
+      lines.push(`範圍：${topicParam ? topics[0].title : '全部議題'}（${messages.length} 則訊息）`, '');
+    }
+    for (const topic of topics) {
+      lines.push(format === 'md' ? `## 議題：${topic.title}` : `=== 議題：${topic.title} ===`, '');
+      const topicMsgs = messages.filter((m) => m.topic_id === topic.id);
+      if (topicMsgs.length === 0) lines.push('（無訊息）', '');
+      for (const m of topicMsgs) {
+        const reply = m.meta?.reply_to_id ? `（回覆 #${m.meta.reply_to_id}）` : '';
+        if (format === 'md') {
+          lines.push(`**[${fmtTime(m.created_at)}] ${m.sender_name}**${reply}：`, '', m.content, '');
+        } else {
+          lines.push(`[${fmtTime(m.created_at)}] ${m.sender_name}${reply}：${m.content}`, '');
+        }
+      }
+      const topicTasks = tasks.filter((t) => t.topic_id === topic.id);
+      if (topicTasks.length > 0) {
+        lines.push(format === 'md' ? '### 任務卡' : '--- 任務卡 ---', '');
+        for (const t of topicTasks) {
+          lines.push(
+            format === 'md'
+              ? `- **${t.id}** ${t.title}（${t.status}，負責：${t.assignee}${t.reviewer ? `，複核：${t.reviewer}` : ''}）`
+              : `- ${t.id} ${t.title}（${t.status}，負責：${t.assignee}${t.reviewer ? `，複核：${t.reviewer}` : ''}）`
+          );
+          if (t.description) lines.push(`  - 說明：${t.description}`);
+          if (t.deliverable) lines.push(`  - 交付：${t.deliverable}`);
+          if (t.forbidden) lines.push(`  - 禁止：${t.forbidden}`);
+        }
+        lines.push('');
+      }
+    }
+    const body = lines.join('\n');
+    const date = new Date().toISOString().slice(0, 10);
+    return new Response(body, {
+      headers: {
+        'content-type': format === 'md' ? 'text/markdown; charset=utf-8' : 'text/plain; charset=utf-8',
+        'content-disposition': `attachment; filename="war-room-conversation-${date}.${format}"`,
+        'cache-control': 'no-store',
+      },
+    });
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -3033,6 +3168,10 @@ export class WarRoomDO extends DurableObject<Env> {
       const limit = clampInt(url.searchParams.get('limit'), 1, 500, 100);
       return jsonResponse({ ok: true, events: this.getAuditEvents(limit) });
     }
+    if (path === '/api/export/conversation' && method === 'GET') {
+      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
+      return this.handleExportConversation(url);
+    }
     if (path === '/api/export' && method === 'GET') {
       if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
       return jsonResponse({
@@ -3041,7 +3180,9 @@ export class WarRoomDO extends DurableObject<Env> {
         room: this.buildRoomState(),
         topics: this.buildTopicSummaries(),
         all_tasks: this.getTasks('all'),
-        messages: this.getMessages(1000, 0, url.searchParams.get('topic') || undefined),
+        messages: url.searchParams.get('topic')
+          ? this.getMessages(1000, 0, url.searchParams.get('topic') || undefined)
+          : this.getAllMessages(1000),
         audit_events: this.getAuditEvents(500),
       });
     }

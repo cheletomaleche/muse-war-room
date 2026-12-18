@@ -83,18 +83,45 @@ async function main() {
     fs.writeFileSync(WRANGLER_PATH, wranglerRaw, 'utf8');
     console.log(`\n✓ 已更新 wrangler.jsonc（Worker 名稱：${workerName}）`);
 
-    // Verify Cloudflare authentication
+    // Verify Cloudflare authentication.
+    // NOTE: `wrangler whoami` exits 0 even when NOT authenticated,
+    // so the output text must be checked, not just the exit code.
     console.log('\n4. 檢查 Cloudflare 登入狀態…');
-    const who = runWrangler(['whoami'], { capture: true });
-    if (who.status !== 0) {
+    const isAuthed = (res) =>
+      res.status === 0 && !/not authenticated/i.test(`${res.stdout || ''}${res.stderr || ''}`);
+    let who = runWrangler(['whoami'], { capture: true });
+    if (!isAuthed(who)) {
       console.log('   尚未登入 Cloudflare，正在開啟瀏覽器登入（wrangler login）…');
       const login = runWrangler(['login']);
       if (login.status !== 0) {
         console.error('Cloudflare 登入失敗，請稍後重試。');
         process.exit(1);
       }
-    } else {
-      console.log('✓ 已登入 Cloudflare 帳號');
+      who = runWrangler(['whoami'], { capture: true });
+      if (!isAuthed(who)) {
+        console.error('登入後仍無法確認 Cloudflare 身分，請執行 npx wrangler whoami 檢查後再重跑。');
+        process.exit(1);
+      }
+    }
+    const accountLine = (who.stdout || '')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => /@|Account Name|account/i.test(l))
+      .slice(0, 3)
+      .join(' / ');
+    console.log(`✓ 已登入 Cloudflare${accountLine ? `（${accountLine}）` : ''}`);
+    console.log(
+      '⚠️  注意：部署會重新產生 SUPERVISOR / MUSE_A / MUSE_B 三把密鑰並覆寫 Secrets；' +
+        '若這是已在使用的站，舊密鑰與舊成員登入將立即失效。'
+    );
+    const confirm = (
+      await rl.question(`確認部署到上方帳號的 Worker「${workerName}」？[y/N]: `)
+    )
+      .trim()
+      .toLowerCase();
+    if (confirm !== 'y' && confirm !== 'yes') {
+      console.log('已取消，未部署、未變更任何 Secrets。');
+      process.exit(0);
     }
 
     // Deploy first (Worker fails closed until secrets are uploaded)
@@ -103,7 +130,14 @@ async function main() {
     if (dep.stdout) process.stdout.write(dep.stdout);
     if (dep.stderr) process.stderr.write(dep.stderr);
     if (dep.status !== 0) {
-      console.error('\n部署失敗。若提示尚未註冊 workers.dev 子網域，請先到 Cloudflare Dashboard → Workers & Pages 啟用免費子網域後再重跑 npm run setup。');
+      const depOut = `${dep.stdout || ''}${dep.stderr || ''}`;
+      if (/not authenticated|CLOUDFLARE_API_TOKEN|wrangler login/i.test(depOut)) {
+        console.error('\n部署失敗：尚未登入 Cloudflare。請先執行 npx wrangler login，完成後再重跑 npm run setup。');
+      } else if (/subdomain|workers\.dev/i.test(depOut)) {
+        console.error('\n部署失敗：可能尚未註冊 workers.dev 子網域。請先到 Cloudflare Dashboard → Workers & Pages 啟用免費子網域後再重跑 npm run setup。');
+      } else {
+        console.error('\n部署失敗，請依上方 wrangler 錯誤訊息處理後再重跑 npm run setup。');
+      }
       process.exit(1);
     }
 

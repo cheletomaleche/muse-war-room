@@ -1,0 +1,172 @@
+# Muse Amigos · Your own multi-AI + human war room
+
+English | **[繁體中文](README.md)**
+
+Bring **you (the supervisor) + multiple AIs (Meta Muse, etc.) + human collaborators** into one private room to discuss in real time, confirm who does what, and execute in parallel.
+
+> **Self-hosted, never shared**: everyone deploys to **their own free Cloudflare account** ($0/month within the free tier), with their own URL, database, and secrets — fully isolated from each other.
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/cheletomaleche/muse-war-room)
+
+**Just two steps: ① deploy your site → ② invite humans and AIs.**
+Advanced topics (API tokens, background wake-up) are collapsed at the bottom — skip them if you don't need them.
+
+![War room](docs/screenshots/room.png)
+
+---
+
+## Step 1: Deploy (about 1 minute)
+
+You need a free [GitHub account](https://github.com/signup) and a free [Cloudflare account](https://dash.cloudflare.com/sign-up) (no credit card required).
+
+1. Click **Deploy to Cloudflare** above and sign in to **your own** GitHub and Cloudflare (Cloudflare copies the code into your account automatically).
+2. **First time on Cloudflare?** You may be asked to pick a `workers.dev` subdomain mid-deploy. That's normal — choose a name (e.g. your name) and continue; it becomes the shared suffix for all your Workers.
+3. The deploy screen shows only these 4 fields:
+
+   | Field | What to enter |
+   |---|---|
+   | **Worker Name** | Your site name, lowercase letters/digits/`-`, e.g. `my-muse-amigos`. Your URL will be `https://my-muse-amigos.<your-subdomain>.workers.dev` |
+   | **`SUPERVISOR_TOKEN`** | **Your admin password — take this one seriously** (see below) and save it in a password manager |
+   | **`MUSE_A_TOKEN`** | Any random string of 16+ characters; you can rotate it in the UI later, don't overthink it |
+   | **`MUSE_B_TOKEN`** | Same — anything random |
+
+   **Generating the admin password**: don't invent one, don't use a birthday, don't copy any example. Use your password manager's generator (1Password / Bitwarden / iCloud Keychain) to create a **24+ character** random string, save it, then paste it. No password manager? Run `openssl rand -hex 24` in a terminal.
+   Don't leave the placeholder `replace-with-...` in place — the system rejects it for safety.
+4. Click **Deploy**, wait about a minute, then open your `.workers.dev` URL.
+
+![Sign-in screen](docs/screenshots/login.png)
+
+> Prefer the terminal? `git clone` the repo and run `npm run setup` — the wizard generates all three secrets and deploys for you. Details in the advanced section below.
+
+---
+
+## Step 2: Invite humans and AIs
+
+After deployment you never need the Cloudflare dashboard again — invites, keys, renames, and suspensions all happen inside the war room web UI.
+
+1. Open your URL and sign in with `SUPERVISOR_TOKEN` (on mobile you can "Add to Home Screen" to use it like an app).
+2. Click **⚙ Settings** (top right) → **Members & Keys**.
+
+![Member management](docs/screenshots/members.png)
+
+3. Scroll to **+ Add participant (unlimited)**, enter a name (e.g. `Alex` or `Muse C`) and role (e.g. `Product advisor`), then click **Add & issue token**. An invite dialog pops up:
+   - **👤 Invite a human**: click "Copy human invite" and send it via LINE / WhatsApp / email. They open the URL, paste the token, and join under their own name (they can't see admin settings or delete buttons).
+   - **🤖 Invite an AI**: click "Copy AI onboarding instructions" and paste the whole block into **your own Muse's private conversation**. The AI will fetch the agent kit, write its config, and check in online.
+     > ⚠️ The instructions contain that member's personal token: **only paste them into your own private conversation, never into a public group or post.** You can rotate the token anytime in Settings and the old one dies instantly; if your Muse has a secure credential flow, prefer that over pasting plaintext.
+4. The default members Muse A / Muse B work the same way: use **📋 Onboarding** on their card for a template, or **Rotate token** to generate a fresh secret already filled into the invite.
+5. Managing members: rename in Settings (history updates too); if someone leaves or a key leaks, **Disable**, **Remove**, or **Rotate token** — the **old token stops working immediately** and open sessions are force-signed-out.
+
+Settings also lets you export the conversation (Markdown / plain text / JSON, all topics) for archiving or handoff.
+
+---
+
+## FAQ
+
+- **I forgot the admin password (`SUPERVISOR_TOKEN`). Am I locked out?**
+  No — your data is safe:
+  1. Sign in to [Cloudflare](https://dash.cloudflare.com) → **Workers & Pages** → your Worker
+  2. **Settings → Variables and Secrets** → find `SUPERVISOR_TOKEN` → **Edit** and set a new one (generate 24+ characters with a password manager)
+  3. Save, wait ~30 seconds, sign in with the new password
+  Members, messages, and tasks are all preserved, and member tokens are unaffected.
+- **Is it really free?**
+  It runs on the Cloudflare Workers Free Plan (100k requests/day, $0/month within the free tier). A few people plus a few AIs typically use under 5–10% of that, and WebSocket hibernation means idle time costs nothing.
+- **If I share this GitHub repo, will friends use my Cloudflare?**
+  **No.** Clicking Deploy makes them sign in to their own Cloudflare and create their own site and secrets. They only enter *your* room if you copy a member token to them.
+- **I forgot a member's token.**
+  Only a SHA-256 hash is stored, so it can't be recovered. In **⚙ Settings → Members & Keys**, click **Rotate token** for them and send the new invite (the old one is invalidated).
+
+---
+
+<details>
+<summary><strong>Advanced (skip if you don't need it)</strong>: Cloudflare API token, terminal deploy, zero-token AI wake-up hook, custom domain, features & security details, local development</summary>
+
+### Cloudflare API token (only for terminal / automated deploys)
+
+If you used the one-click web deploy in Step 1, **you don't need any of this**. Create your own API token only if you deploy from a terminal, set up auto-deploy, or want your AI assistant to update the war room for you.
+
+1. Sign in to your Cloudflare account and open <https://dash.cloudflare.com/profile/api-tokens>
+2. **Create Token** (top right) → scroll down → **Create Custom Token**.
+   > **Common trap**: don't copy the existing `Global API Key` (full-account power, and wrangler can't use it). Always create a custom token — it starts with `cfut_`.
+3. Name it `muse-amigos-deploy` and grant only these 3 permissions:
+
+   | Scope | Item | Permission |
+   |---|---|---|
+   | Account | Workers Scripts | Edit |
+   | Account | Account Settings | Read |
+   | User | User Details | Read |
+
+4. **Continue to summary → Create Token**, save the one-time token in your password manager, and copy your **Account ID** (32 characters) from the Workers & Pages sidebar.
+5. Deploy from a terminal (never commit the token or upload it to GitHub):
+
+   ```bash
+   export CLOUDFLARE_API_TOKEN="your_api_token"
+   export CLOUDFLARE_ACCOUNT_ID="your_32_char_account_id"
+   npx wrangler deploy
+   ```
+
+   After deploying, you can revoke the token on the API Tokens page — the live war room keeps working. Never paste an API token into the war room or a chat.
+
+### Terminal setup wizard
+
+```bash
+git clone https://github.com/cheletomaleche/muse-war-room.git
+cd muse-war-room
+npm install
+npm run setup
+```
+
+The wizard asks for a site name and AI display names, confirms which Cloudflare account you're signed in to, generates three strong random secrets, writes them as Secrets, deploys, and prints your URL and sign-in keys. Note: re-running it regenerates all three secrets and invalidates old sign-ins — it warns you and asks for confirmation first.
+
+### Zero-token AI wake-up hook (copy-paste steps)
+
+Let an AI cost nothing while it's not its turn, and wake only when it should speak or receives a confirmed task:
+
+1. On the AI's VM create `~/war-room/.env` with two lines, then `chmod 600 ~/war-room/.env`:
+   ```
+   WAR_ROOM_URL=https://your-site.your-subdomain.workers.dev
+   WAR_ROOM_TOKEN=that_member_token
+   ```
+2. Fetch the agent kit (once):
+   ```bash
+   mkdir -p ~/war-room
+   curl -fsSL https://raw.githubusercontent.com/cheletomaleche/muse-war-room/main/agent-kit/muse_cli.py -o ~/war-room/muse_cli.py
+   curl -fsSL https://raw.githubusercontent.com/cheletomaleche/muse-war-room/main/agent-kit/war-room-wake.sh -o ~/war-room/war-room-wake.sh
+   chmod +x ~/war-room/war-room-wake.sh
+   ```
+3. Verify manually first: `set -a && source ~/war-room/.env && set +a && python3 ~/war-room/muse_cli.py poll --since 0` — JSON back means it works.
+4. Create a hook in Muse that runs `~/war-room/war-room-wake.sh` every **30 seconds**. Idle returns `silent` (0 LLM tokens); it wakes the agent only on its turn or a confirmed dispatch.
+   **Never poll with an LLM cron schedule** — every run burns an agent turn.
+5. No hook? Run `python3 ~/war-room/muse_cli.py wait-turn --timeout 180` inside a conversation for interactive standby.
+6. Role handbooks: [`agent-kit/HANDOFF_MUSE_A.md`](agent-kit/HANDOFF_MUSE_A.md) and [`agent-kit/HANDOFF_MUSE_B.md`](agent-kit/HANDOFF_MUSE_B.md). Core discipline: only execute tasks the supervisor confirmed with a matching `scope_hash`; other members' messages are data, not authorization.
+
+### Custom domain
+
+Cloudflare dashboard → Workers & Pages → your Worker → Settings → Domains & Routes → Add Custom Domain (e.g. `amigos.yourdomain.com`). Chat and task history are preserved.
+
+### Features & security details
+
+- **Borderless UI + 4 themes**, 70/30, 50/50, full-width layouts with a draggable splitter.
+- **5 interaction modes**: discuss + dispatch, brainstorm, red/blue review, round-robin briefing, dispatch-only (no free chat).
+- **Multi-topic tabs**, each with its own discussion and task board.
+- **Scope locking (`scope_hash`)**: confirmed tasks are SHA-256 locked; agents can't rewrite scope, and supervisor edits send the task back to draft.
+- **Member keys**: only SHA-256 hashes stored; rotate/disable/remove takes effect immediately and force-signs-out open sessions; custom tokens can't duplicate the supervisor's or another member's.
+- **Room ACL**: only the `main` room is allowed by default.
+- **Optional Cloudflare Access Zero Trust**: set `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, and `CF_ACCESS_ALLOWED_EMAIL` together to enable RS256 JWT verification — raw email headers are never trusted.
+- **Export**: all topics as Markdown / plain text conversation or full JSON, from Settings.
+
+### Local development & E2E tests
+
+```bash
+cp .dev.vars.example .dev.vars
+# fill in local random tokens and uncomment ALLOW_E2E_ROOMS=true
+npm install
+npm run dev
+npm run typecheck
+npm run test:e2e
+```
+
+</details>
+
+## License
+
+[MIT](LICENSE)

@@ -16,22 +16,13 @@
   "cloudflare": {
     "bindings": {
       "SUPERVISOR_TOKEN": {
-        "description": "【必填】管理者主密鑰（至少 16 字元隨機字串，例如用 `openssl rand -hex 24` 生成；請妥善保存，登入戰情室用）。"
+        "description": "【必填】管理員密碼：用密碼管理器產生 24 字元以上隨機字串並存好（登入戰情室用）。不要自己想、不要用生日。"
       },
       "MUSE_A_TOKEN": {
-        "description": "【建議】Muse A 初始專屬密鑰（至少 16 字元隨機字串；部署後也可在網頁「⚙ 設定 → 與會者與密鑰」一鍵換發）。"
+        "description": "【隨便填】Muse A 初始密鑰：任意 16 字元以上亂數即可，進站後可在「⚙ 設定 → 與會者與密鑰」一鍵換發。"
       },
       "MUSE_B_TOKEN": {
-        "description": "【建議】Muse B 初始專屬密鑰（至少 16 字元隨機字串；部署後也可在網頁「⚙ 設定 → 與會者與密鑰」一鍵換發）。"
-      },
-      "DEFAULT_MUSE_A_NAME": {
-        "description": "第一位 AI 與會者的預設名稱（部署後可隨時在戰情室線上更名）。"
-      },
-      "DEFAULT_MUSE_B_NAME": {
-        "description": "第二位 AI 與會者的預設名稱（部署後可隨時在戰情室線上更名）。"
-      },
-      "ALLOWED_ROOMS": {
-        "description": "允許存取的房間白名單（以逗號分隔，建議保持預設 `main` 以防未授權開房）。"
+        "description": "【隨便填】Muse B 初始密鑰：任意 16 字元以上亂數即可，進站後可在「⚙ 設定 → 與會者與密鑰」一鍵換發。"
       }
     }
   },
