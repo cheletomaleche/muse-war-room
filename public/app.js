@@ -15,6 +15,7 @@ const TASK_STATUS_LABELS = {
   review: '待交叉複核',
   done: '已完成',
   blocked: '卡關需介入',
+  expired: '租約已過期',
 };
 
 const AGENT_STATE_LABELS = {
@@ -227,7 +228,14 @@ function renderHeader() {
   phaseEl.textContent = PHASE_LABELS[r.phase] || r.phase;
   phaseEl.className = `phase-badge phase-${r.phase}`;
 
-  $('turn-counter').textContent = `討論輪次 ${r.ai_turns_used} / ${r.max_ai_turns}`;
+  const modeEl = $('mode-badge');
+  if (modeEl) {
+    modeEl.textContent = r.mode === 'dispatch_only' ? '🔒 純派單模式' : '💬 討論＋派單';
+  }
+  $('turn-counter').textContent =
+    r.mode === 'dispatch_only'
+      ? `今日派單 ${r.daily_dispatches_used ?? 0} / ${r.max_daily_dispatches ?? 20}`
+      : `討論輪次 ${r.ai_turns_used} / ${r.max_ai_turns} · 日派單 ${r.daily_dispatches_used ?? 0}/${r.max_daily_dispatches ?? 20}`;
 
   const topicEl = $('active-topic-label');
   if (r.topic) {
@@ -433,10 +441,12 @@ function buildTaskCard(task) {
     <div class="task-card-top">
       <span class="task-id">${escapeHtml(task.id)}</span>
       <span class="assignee-pill ${task.assignee}">${escapeHtml(assigneeName)}</span>
+      ${task.scope_hash ? `<span class="task-id" title="scope_hash（確認綁定雜湊）">#${escapeHtml(task.scope_hash.slice(0, 6))}</span>` : ''}
       <span class="task-status-pill st-${task.status}">${TASK_STATUS_LABELS[task.status] || task.status}</span>
     </div>
     <h3 class="task-title">${escapeHtml(task.title)}</h3>
     ${task.description ? `<p class="task-desc">${escapeHtml(task.description)}</p>` : ''}
+    ${task.forbidden ? `<p class="task-desc"><strong>禁止：</strong>${escapeHtml(task.forbidden)}</p>` : ''}
     <div class="task-meta">
       <span>複核：${escapeHtml(reviewerName)}</span>
       ${task.deliverable ? `<span>· 交付：${escapeHtml(task.deliverable)}</span>` : ''}
@@ -597,6 +607,7 @@ function openTaskEditor(task = null) {
     $('task-edit-id').value = task.id;
     $('task-title-input').value = task.title;
     $('task-desc-input').value = task.description || '';
+    $('task-forbidden-input').value = task.forbidden || '';
     $('task-deliverable-input').value = task.deliverable || '';
     $('task-assignee-select').value = task.assignee;
     $('task-reviewer-select').value = task.reviewer || 'supervisor';
@@ -606,6 +617,7 @@ function openTaskEditor(task = null) {
     $('task-edit-id').value = '';
     $('task-title-input').value = '';
     $('task-desc-input').value = '';
+    $('task-forbidden-input').value = '';
     $('task-deliverable-input').value = '';
     $('task-assignee-select').value = 'muse_a';
     $('task-reviewer-select').value = 'muse_b';
@@ -625,6 +637,7 @@ async function handleTaskFormSubmit(e) {
   const payload = {
     title: $('task-title-input').value.trim(),
     description: $('task-desc-input').value.trim(),
+    forbidden: $('task-forbidden-input').value.trim(),
     deliverable: $('task-deliverable-input').value.trim(),
     assignee: $('task-assignee-select').value,
     reviewer: $('task-reviewer-select').value,
@@ -633,11 +646,11 @@ async function handleTaskFormSubmit(e) {
 
   try {
     if (editId) {
-      await api(`/api/tasks/${encodeURIComponent(editId)}`, {
+      const res = await api(`/api/tasks/${encodeURIComponent(editId)}`, {
         method: 'PATCH',
         body: JSON.stringify(payload),
       });
-      showToast(`已更新 ${editId}`);
+      showToast(res.scope_invalidated ? `${editId} 範圍變更，確認已失效請重新確認` : `已更新 ${editId}`);
     } else {
       payload.confirm_immediately = $('task-confirm-now').checked;
       const res = await api('/api/tasks', {
@@ -654,11 +667,11 @@ async function handleTaskFormSubmit(e) {
 
 async function updateTask(taskId, patch) {
   try {
-    await api(`/api/tasks/${encodeURIComponent(taskId)}`, {
+    const res = await api(`/api/tasks/${encodeURIComponent(taskId)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
     });
-    showToast(`已更新 ${taskId}`);
+    showToast(res.scope_invalidated ? `${taskId} 負責人或範圍已改，退回待確認` : `已更新 ${taskId}`);
   } catch (err) {
     showToast(err.message);
   }
@@ -677,12 +690,15 @@ function openSettingsModal() {
   if (!state.room) return;
   const r = state.room;
   $('set-room-title').value = r.title;
+  $('set-room-mode').value = r.mode || 'discuss_and_dispatch';
   $('set-a-name').value = r.agents.muse_a.name;
   $('set-a-role').value = r.agents.muse_a.role;
   $('set-b-name').value = r.agents.muse_b.name;
   $('set-b-role').value = r.agents.muse_b.role;
   $('set-max-turns').value = r.max_ai_turns;
   $('set-max-pings').value = r.max_exec_pings;
+  $('set-daily-limit').value = r.max_daily_dispatches ?? 20;
+  $('set-lease-min').value = r.lease_minutes ?? 60;
   $('settings-modal').classList.remove('hidden');
 }
 
@@ -693,16 +709,34 @@ async function handleSaveSettings(e) {
       method: 'POST',
       body: JSON.stringify({
         title: $('set-room-title').value.trim(),
+        mode: $('set-room-mode').value,
         muse_a_name: $('set-a-name').value.trim(),
         muse_a_role: $('set-a-role').value.trim(),
         muse_b_name: $('set-b-name').value.trim(),
         muse_b_role: $('set-b-role').value.trim(),
         max_ai_turns: Number($('set-max-turns').value),
         max_exec_pings: Number($('set-max-pings').value),
+        max_daily_dispatches: Number($('set-daily-limit').value),
+        lease_minutes: Number($('set-lease-min').value),
       }),
     });
     $('settings-modal').classList.add('hidden');
     showToast('戰情室設定已更新');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function handleExportJson() {
+  try {
+    const data = await api('/api/export');
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `muse-war-room-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    showToast('已匯出戰情室與稽核紀錄 JSON');
   } catch (err) {
     showToast(err.message);
   }
@@ -835,6 +869,7 @@ $('btn-close-topic').addEventListener('click', () => $('topic-modal').classList.
 $('btn-cancel-topic').addEventListener('click', () => $('topic-modal').classList.add('hidden'));
 $('topic-form').addEventListener('submit', handleNewTopic);
 
+$('btn-export').addEventListener('click', handleExportJson);
 $('btn-logout').addEventListener('click', () => {
   localStorage.removeItem(STORAGE_KEY);
   sessionStorage.removeItem(STORAGE_KEY);

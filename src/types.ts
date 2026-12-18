@@ -2,6 +2,8 @@ export type AgentId = 'muse_a' | 'muse_b';
 export type AuthRole = 'supervisor' | AgentId;
 export type SenderId = AuthRole | 'system';
 
+export type RoomMode = 'discuss_and_dispatch' | 'dispatch_only';
+
 export type RoomPhase =
   | 'IDLE'
   | 'DISCUSSING'
@@ -26,7 +28,8 @@ export type TaskStatus =
   | 'in_progress'
   | 'review'
   | 'done'
-  | 'blocked';
+  | 'blocked'
+  | 'expired';
 
 export type AgentActivityState = 'offline' | 'idle' | 'thinking' | 'working';
 
@@ -44,6 +47,7 @@ export interface RoomState {
   room_id: string;
   title: string;
   topic: string;
+  mode: RoomMode;
   phase: RoomPhase;
   next_speaker: AgentId | null;
   turn_seq: number;
@@ -52,6 +56,9 @@ export interface RoomState {
   max_ai_turns: number;
   exec_pings_used: number;
   max_exec_pings: number;
+  daily_dispatches_used: number;
+  max_daily_dispatches: number;
+  lease_minutes: number;
   agents: Record<AgentId, AgentPresence>;
   updated_at: number;
 }
@@ -72,15 +79,28 @@ export interface TaskItem {
   id: string;
   title: string;
   description: string;
+  forbidden: string;
   assignee: AgentId;
   reviewer: AgentId | 'supervisor' | null;
   status: TaskStatus;
   proposed_by: SenderId;
   confirmed_by_supervisor: boolean;
+  scope_hash: string;
+  confirmed_scope_hash: string | null;
+  lease_expires_at: number | null;
   deliverable: string;
   progress_note: string;
   created_at: number;
   updated_at: number;
+}
+
+export interface AuditEvent {
+  id: number;
+  task_id: string | null;
+  actor: SenderId;
+  action: string;
+  detail: Record<string, unknown> | null;
+  created_at: number;
 }
 
 export interface RoomSnapshot {
@@ -111,7 +131,14 @@ export interface Env {
   SUPERVISOR_TOKEN?: string;
   MUSE_A_TOKEN?: string;
   MUSE_B_TOKEN?: string;
+  // Cloudflare Access cryptographic JWT verification (all 3 required to enable Access auth)
+  CF_ACCESS_TEAM_DOMAIN?: string;
+  CF_ACCESS_AUD?: string;
   CF_ACCESS_ALLOWED_EMAIL?: string;
+  // Room ACL whitelist (comma-separated room IDs, default "main")
+  ALLOWED_ROOMS?: string;
+  // Set ONLY in local .dev.vars to permit dynamic e2e-* test rooms
+  ALLOW_E2E_ROOMS?: string;
   DEFAULT_ROOM_ID?: string;
   DEFAULT_MUSE_A_NAME?: string;
   DEFAULT_MUSE_A_ROLE?: string;

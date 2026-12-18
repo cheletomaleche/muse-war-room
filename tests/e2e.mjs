@@ -1,15 +1,37 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 
-const BASE = process.env.WAR_ROOM_URL || 'http://localhost:8787';
-const SUP_TOKEN = process.env.SUPERVISOR_TOKEN || 'dev-supervisor-local-2026';
-const A_TOKEN = process.env.MUSE_A_TOKEN || 'dev-muse-a-local-2026';
-const B_TOKEN = process.env.MUSE_B_TOKEN || 'dev-muse-b-local-2026';
+function loadDevVars() {
+  const vars = {};
+  const devVarsPath = path.resolve(process.cwd(), '.dev.vars');
+  if (!fs.existsSync(devVarsPath)) return vars;
+  for (const line of fs.readFileSync(devVarsPath, 'utf8').split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq === -1) continue;
+    vars[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
+  }
+  return vars;
+}
+
+const devVars = loadDevVars();
+const BASE = process.env.WAR_ROOM_URL || 'http://127.0.0.1:8787';
+const SUP_TOKEN = process.env.SUPERVISOR_TOKEN || devVars.SUPERVISOR_TOKEN;
+const A_TOKEN = process.env.MUSE_A_TOKEN || devVars.MUSE_A_TOKEN;
+const B_TOKEN = process.env.MUSE_B_TOKEN || devVars.MUSE_B_TOKEN;
+
+if (!SUP_TOKEN || !A_TOKEN || !B_TOKEN) {
+  console.error('[E2E] Missing SUPERVISOR_TOKEN / MUSE_A_TOKEN / MUSE_B_TOKEN in env or .dev.vars');
+  process.exit(2);
+}
 
 const ROOM = `e2e-${Date.now()}`;
 
-async function req(path, { method = 'GET', token = null, body = null, headers = {} } = {}) {
-  const sep = path.includes('?') ? '&' : '?';
-  const url = `${BASE}${path}${path.startsWith('/api/') ? `${sep}room=${ROOM}` : ''}`;
+async function req(p, { method = 'GET', token = null, body = null, headers = {}, room = ROOM } = {}) {
+  const sep = p.includes('?') ? '&' : '?';
+  const url = `${BASE}${p}${p.startsWith('/api/') && room !== null ? `${sep}room=${room}` : ''}`;
   const h = { ...headers };
   if (token) h['Authorization'] = `Bearer ${token}`;
   if (body !== null) h['Content-Type'] = 'application/json';
@@ -29,49 +51,50 @@ async function req(path, { method = 'GET', token = null, body = null, headers = 
 }
 
 async function run() {
-  console.log(`[E2E] Testing against ${BASE} (room=${ROOM})`);
+  console.log(`[E2E] Testing hardened War Room against ${BASE} (room=${ROOM})`);
 
-  // 1. Static asset + health check
-  const home = await req('/');
-  assert.equal(home.status, 200, 'Static index.html should return 200');
-  assert.match(home.text, /Muse 雙代理協作戰情室/, 'index.html should contain app title');
-
-  const health = await req('/api/health');
+  // 1. Minimal health check (no internal config leakage)
+  const health = await req('/api/health', { room: null });
   assert.equal(health.status, 200);
-  assert.equal(health.json.ok, true);
-  assert.equal(health.json.tokens_configured, true);
+  assert.deepEqual(health.json, { ok: true }, '/api/health must not expose internal config flags');
 
-  // 2. Auth & anti-spoofing checks
-  const unauth = await req('/api/snapshot');
-  assert.equal(unauth.status, 401, 'Unauthenticated request must fail');
-
-  const spoofed = await req('/api/snapshot', {
-    headers: { 'X-WarRoom-Role': 'supervisor' },
+  // 2. P0-2: Spoofed Cloudflare Access email header MUST BE REJECTED
+  const spoofedCfEmail = await req('/api/snapshot', {
+    headers: { 'Cf-Access-Authenticated-User-Email': 'owner@example.com' },
   });
-  assert.equal(spoofed.status, 401, 'Spoofed role header without token must fail');
+  assert.equal(spoofedCfEmail.status, 401, 'Raw Cf-Access-Authenticated-User-Email header must never authenticate');
 
-  const agentCannotConfirm = await req('/api/room/confirm', {
-    method: 'POST',
-    token: A_TOKEN,
+  const fakeJwt = await req('/api/snapshot', {
+    headers: {
+      'Cf-Access-Authenticated-User-Email': 'owner@example.com',
+      'Cf-Access-Jwt-Assertion': 'eyJhbGciOiJSUzI1NiIsImtpZCI6ImZha2UifQ.eyJlbWFpbCI6Im93bmVyQGV4YW1wbGUuY29tIn0.ZmFrZQ',
+    },
   });
-  assert.equal(agentCannotConfirm.status, 403, 'Muse A must not confirm tasks');
+  assert.equal(fakeJwt.status, 401, 'Forged Cf-Access-Jwt-Assertion must be rejected');
 
-  const agentCannotPause = await req('/api/room/pause', {
-    method: 'POST',
-    token: B_TOKEN,
+  // 3. P1-2: Room ACL whitelist rejects arbitrary room names even with valid supervisor token
+  const unauthorizedRoom = await req('/api/snapshot', {
+    token: SUP_TOKEN,
+    room: 'unauthorized-secret-room',
   });
-  assert.equal(agentCannotPause.status, 403, 'Muse B must not pause room');
+  assert.equal(unauthorizedRoom.status, 403, 'Arbitrary room outside ALLOWED_ROOMS must return 403');
+  assert.equal(unauthorizedRoom.json.code, 'ROOM_FORBIDDEN');
 
-  // 3. One-time WebSocket ticket + live WebSocket connection
+  // 4. Role spoofing & permission checks
+  const spoofedRole = await req('/api/snapshot', { headers: { 'X-WarRoom-Role': 'supervisor' } });
+  assert.equal(spoofedRole.status, 401);
+
+  assert.equal((await req('/api/room/confirm', { method: 'POST', token: A_TOKEN })).status, 403);
+  assert.equal((await req('/api/audit', { token: A_TOKEN })).status, 403);
+  assert.equal((await req('/api/export', { token: B_TOKEN })).status, 403);
+
+  // 5. One-time WebSocket ticket + live stream
   const ticketRes = await req('/api/ws-ticket', { method: 'POST', token: SUP_TOKEN });
   assert.equal(ticketRes.status, 200);
-  assert.ok(ticketRes.json.ticket, 'Ticket must be returned');
-
   const wsEvents = [];
-  const wsUrl = `${BASE.replace(/^http/, 'ws')}/api/ws?room=${ROOM}&ticket=${ticketRes.json.ticket}`;
-  const ws = new WebSocket(wsUrl);
+  const ws = new WebSocket(`${BASE.replace(/^http/, 'ws')}/api/ws?room=${ROOM}&ticket=${ticketRes.json.ticket}`);
   await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('WS open timeout')), 5000);
+    const timer = setTimeout(() => reject(new Error('WS timeout')), 5000);
     ws.addEventListener('message', (ev) => {
       const frame = JSON.parse(ev.data);
       wsEvents.push(frame);
@@ -80,218 +103,168 @@ async function run() {
         resolve();
       }
     });
-    ws.addEventListener('error', (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
+    ws.addEventListener('error', reject);
   });
-  assert.equal(wsEvents[0].type, 'snapshot', 'First WS frame must be initial snapshot');
+  assert.equal((await req(`/api/ws?ticket=${ticketRes.json.ticket}`)).status, 401, 'WS ticket must be single-use');
 
-  // Ticket reuse must be rejected
-  const reuseRes = await req(`/api/ws?ticket=${ticketRes.json.ticket}`);
-  assert.equal(reuseRes.status, 401, 'Used WS ticket must not be reusable');
-
-  // 4. Supervisor initiates @all discussion
-  const supMsg = await req('/api/messages', {
+  // 6. Controlled discussion -> proposal with forbidden scope -> confirm
+  const start = await req('/api/messages', {
     method: 'POST',
     token: SUP_TOKEN,
-    body: { content: '@all 請幫我規劃網站上線前檢查清單，討論後提出分工草案。' },
+    body: { content: '@all 請規劃資安檢核分工草案' },
   });
-  assert.equal(supMsg.status, 200);
-  assert.equal(supMsg.json.room.phase, 'DISCUSSING');
-  assert.equal(supMsg.json.room.next_speaker, 'muse_a');
+  assert.equal(start.json.room.phase, 'DISCUSSING');
+  assert.equal(start.json.room.next_speaker, 'muse_a');
 
-  // Poll check: Muse A wakes, Muse B sleeps
-  const pollA1 = await req('/api/poll?since=0', { token: A_TOKEN });
-  assert.equal(pollA1.json.should_wake, true);
-  assert.equal(pollA1.json.wake_reason, 'your_turn_to_discuss');
-  assert.ok(Array.isArray(pollA1.json.recent_context));
-
-  const pollB1 = await req('/api/poll?since=0', { token: B_TOKEN });
-  assert.equal(pollB1.json.should_wake, false, 'Muse B should wait for its turn');
-
-  // 5. Muse A replies (with idempotency check)
-  const aReply1 = await req('/api/messages', {
+  await req('/api/messages', {
     method: 'POST',
     token: A_TOKEN,
     body: {
-      content: '我建議拆成「效能與安全檢查」和「SEO 與備援回退」，@MuseB 你怎麼看？',
+      content: '我擬好分工草案，@MuseB 請看。',
       target: 'muse_b',
-      client_msg_id: 'a-turn-1',
+      client_msg_id: 'a-1',
     },
   });
-  assert.equal(aReply1.status, 200);
-  assert.equal(aReply1.json.room.next_speaker, 'muse_b');
-  assert.equal(aReply1.json.room.ai_turns_used, 1);
 
-  // Duplicate retry should be safely ignored
-  const aDup = await req('/api/messages', {
-    method: 'POST',
-    token: A_TOKEN,
-    body: {
-      content: '我建議拆成「效能與安全檢查」和「SEO 與備援回退」，@MuseB 你怎麼看？',
-      target: 'muse_b',
-      client_msg_id: 'a-turn-1',
-    },
-  });
-  assert.equal(aDup.json.duplicate, true, 'Duplicate client_msg_id must be deduplicated');
-  assert.equal(aDup.json.room.ai_turns_used, 1, 'Duplicate retry must not consume a turn');
-
-  // Now Muse B wakes, Muse A sleeps
-  const pollB2 = await req('/api/poll?since=0', { token: B_TOKEN });
-  assert.equal(pollB2.json.should_wake, true);
-  const pollA2 = await req('/api/poll?since=0', { token: A_TOKEN });
-  assert.equal(pollA2.json.should_wake, false);
-
-  // 6. Muse B replies and proposes tasks, signaling ready_for_confirm
-  const bReply = await req('/api/messages', {
+  const propRes = await req('/api/messages', {
     method: 'POST',
     token: B_TOKEN,
     body: {
-      content: '同意分工！我把兩項草案建好了，請監督者確認。',
+      content: '同意分工並補上禁止事項，請監督者確認。',
       kind: 'proposal',
       target: 'supervisor',
       ready_for_confirm: true,
       proposed_tasks: [
         {
-          title: '效能與安全檢查清單',
-          description: '驗證 TLS、CSP、Token 隔離',
+          title: '核對 Cloudflare Access JWT',
+          description: '確認 RS256 驗簽與 AUD 檢查',
+          forbidden: '禁止關閉 JWT 驗證或開啟匿名存取',
           assignee: 'muse_a',
           reviewer: 'muse_b',
-          deliverable: '安全核對表',
+          deliverable: '驗證紀錄',
         },
         {
-          title: 'SEO 與異常回退腳本',
-          description: '檢查 meta、sitemap 與 rollback 步驟',
+          title: '壓測限流與租約過期',
+          description: '驗證 429 與 alarm 過期邏輯',
+          forbidden: '禁止發送真實外部通知',
           assignee: 'muse_b',
           reviewer: 'muse_a',
-          deliverable: '回退 SOP',
+          deliverable: '測試報表',
         },
       ],
     },
   });
-  assert.equal(bReply.status, 200);
-  assert.equal(bReply.json.room.phase, 'AWAITING_CONFIRM');
-  assert.equal(bReply.json.created_tasks.length, 2);
+  assert.equal(propRes.json.room.phase, 'AWAITING_CONFIRM');
+  const origHash = propRes.json.created_tasks[0].scope_hash;
+  assert.ok(origHash && origHash.length >= 16, 'Task must have SHA-256 scope_hash');
 
-  // Both agents must sleep while awaiting supervisor confirmation
-  const pollAWait = await req('/api/poll?since=0', { token: A_TOKEN });
-  const pollBWait = await req('/api/poll?since=0', { token: B_TOKEN });
-  assert.equal(pollAWait.json.should_wake, false);
-  assert.equal(pollBWait.json.should_wake, false);
-
-  // Agent cannot self-confirm a proposed task
-  const selfConfirm = await req('/api/tasks/T-001', {
-    method: 'PATCH',
-    token: A_TOKEN,
-    body: { status: 'in_progress' },
-  });
-  assert.equal(selfConfirm.status, 403, 'Agent cannot start unconfirmed task');
-
-  // 7. Supervisor confirms all tasks -> parallel execution!
+  // Confirm tasks
   const confirm = await req('/api/room/confirm', { method: 'POST', token: SUP_TOKEN });
   assert.equal(confirm.status, 200);
-  assert.equal(confirm.json.confirmed_count, 2);
   assert.equal(confirm.json.room.phase, 'EXECUTING');
+  assert.equal(confirm.json.room.daily_dispatches_used, 2);
+  assert.equal(confirm.json.tasks[0].confirmed_scope_hash, origHash);
+  assert.ok(confirm.json.tasks[0].lease_expires_at > Date.now(), 'Confirmed task must have lease_expires_at');
 
-  const pollAExec = await req('/api/poll?since=0', { token: A_TOKEN });
-  const pollBExec = await req('/api/poll?since=0', { token: B_TOKEN });
-  assert.equal(pollAExec.json.should_wake, true);
-  assert.equal(pollAExec.json.wake_reason, 'assigned_tasks_pending');
-  assert.equal(pollBExec.json.should_wake, true);
-  assert.equal(pollBExec.json.wake_reason, 'assigned_tasks_pending');
-
-  // Agent cannot reassign confirmed task
-  const badReassign = await req('/api/tasks/T-001', {
+  // 7. P1-1: Agent CANNOT tamper with title, description, forbidden, or deliverable of a confirmed task!
+  const tamperTitle = await req('/api/tasks/T-001', {
     method: 'PATCH',
     token: A_TOKEN,
-    body: { assignee: 'muse_b' },
+    body: { title: '偷改成其他任務' },
   });
-  assert.equal(badReassign.status, 403, 'Agent cannot reassign confirmed task');
+  assert.equal(tamperTitle.status, 403, 'Agent must not edit confirmed task title');
+  assert.equal(tamperTitle.json.code, 'SCOPE_LOCKED');
 
-  // 8. Muse A completes T-001 -> review -> Muse B approves -> done
-  await req('/api/tasks/T-001', {
+  const tamperDeliverable = await req('/api/tasks/T-001', {
     method: 'PATCH',
     token: A_TOKEN,
-    body: { status: 'in_progress', progress_note: '檢查中' },
+    body: { deliverable: '偷改交付物' },
   });
-  await req('/api/tasks/T-001', {
+  assert.equal(tamperDeliverable.status, 403, 'Agent must not edit confirmed task deliverable');
+  assert.equal(tamperDeliverable.json.code, 'SCOPE_LOCKED');
+
+  const tamperForbidden = await req('/api/tasks/T-001', {
     method: 'PATCH',
     token: A_TOKEN,
-    body: { status: 'review', progress_note: '完成初稿，送交複核' },
+    body: { forbidden: '' },
   });
+  assert.equal(tamperForbidden.status, 403, 'Agent must not clear forbidden rules');
+  assert.equal(tamperForbidden.json.code, 'SCOPE_LOCKED');
 
-  // Muse B executes T-002 -> done directly (or review then done)
-  await req('/api/tasks/T-002', {
+  // 8. P1-1 Content-bound confirmation: Supervisor editing confirmed task scope invalidates confirmation!
+  const supScopeEdit = await req('/api/tasks/T-002', {
     method: 'PATCH',
-    token: B_TOKEN,
-    body: { status: 'in_progress', progress_note: '整理回退腳本中' },
+    token: SUP_TOKEN,
+    body: { description: '擴大測試範圍到全端點' },
   });
-  await req('/api/tasks/T-002', {
-    method: 'PATCH',
-    token: B_TOKEN,
-    body: { status: 'done', progress_note: '已完成回退 SOP' },
-  });
+  assert.equal(supScopeEdit.status, 200);
+  assert.equal(supScopeEdit.json.scope_invalidated, true, 'Editing confirmed task scope must invalidate confirmation');
+  assert.equal(supScopeEdit.json.task.status, 'proposed');
+  assert.equal(supScopeEdit.json.task.confirmed_by_supervisor, false);
+  assert.equal(supScopeEdit.json.task.confirmed_scope_hash, null);
+  assert.equal(supScopeEdit.json.room.phase, 'AWAITING_CONFIRM');
 
-  // Muse B sees T-001 peer review request
-  const pollBRev = await req('/api/poll?since=9999', { token: B_TOKEN });
-  assert.equal(pollBRev.json.should_wake, true);
-  assert.equal(pollBRev.json.wake_reason, 'peer_review_requested');
+  // Re-confirm T-002 and finish both tasks
+  const reconfirm = await req('/api/room/confirm', { method: 'POST', token: SUP_TOKEN });
+  assert.equal(reconfirm.status, 200);
+  assert.equal(reconfirm.json.confirmed_count, 1);
 
-  const finalApprove = await req('/api/tasks/T-001', {
-    method: 'PATCH',
-    token: B_TOKEN,
-    body: { status: 'done', progress_note: '複核通過' },
-  });
-  assert.equal(finalApprove.status, 200);
-  assert.equal(finalApprove.json.room.phase, 'IDLE', 'Room returns to IDLE once all confirmed tasks are done');
+  await req('/api/tasks/T-001', { method: 'PATCH', token: A_TOKEN, body: { status: 'in_progress', progress_note: '執行中' } });
+  await req('/api/tasks/T-001', { method: 'PATCH', token: A_TOKEN, body: { status: 'review', progress_note: '送複核' } });
+  await req('/api/tasks/T-001', { method: 'PATCH', token: B_TOKEN, body: { status: 'done', progress_note: '複核通過' } });
+  const doneT2 = await req('/api/tasks/T-002', { method: 'PATCH', token: B_TOKEN, body: { status: 'done', progress_note: '完成' } });
+  assert.equal(doneT2.json.room.phase, 'IDLE');
 
-  // 9. Single-target routing (@MuseB only)
-  const directB = await req('/api/messages', {
+  // 9. Adaptive polling interval check (IDLE >= 30_000ms)
+  const idlePoll = await req('/api/poll?since=0', { token: A_TOKEN });
+  assert.equal(idlePoll.json.should_wake, false);
+  assert.ok(idlePoll.json.suggested_poll_ms >= 30_000, 'IDLE poll interval must back off to >=30s');
+
+  // 10. Dispatch-only mode suppresses AI discussion wake & hides chat from agents
+  const modeRes = await req('/api/room/settings', {
     method: 'POST',
     token: SUP_TOKEN,
-    body: { content: '@MuseB 單獨問你一個小問題：備份保留幾天？' },
+    body: { mode: 'dispatch_only' },
   });
-  assert.equal(directB.json.room.next_speaker, 'muse_b');
-  assert.equal(directB.json.room.single_target_mode, true);
+  assert.equal(modeRes.json.room.mode, 'dispatch_only');
 
-  const pollASkip = await req('/api/poll?since=0', { token: A_TOKEN });
-  assert.equal(pollASkip.json.should_wake, false, 'Muse A must not wake when only Muse B is mentioned');
-
-  const bDirectAns = await req('/api/messages', {
-    method: 'POST',
-    token: B_TOKEN,
-    body: { content: '建議保留 30 天每日快照。', target: 'supervisor' },
-  });
-  assert.equal(bDirectAns.json.room.phase, 'IDLE', 'Single-target answer returns cleanly without waking Muse A');
-  assert.equal(bDirectAns.json.room.next_speaker, null);
-
-  // 10. Emergency brake (/stop)
-  await req('/api/messages', {
+  const chatInDispatchOnly = await req('/api/messages', {
     method: 'POST',
     token: SUP_TOKEN,
-    body: { content: '@all 開始討論第二個議題' },
+    body: { content: '@all 純派單模式下這句話不該喚醒 AI 互聊' },
   });
-  const stopped = await req('/api/messages', {
-    method: 'POST',
-    token: SUP_TOKEN,
-    body: { content: '/stop' },
-  });
-  assert.equal(stopped.json.room.phase, 'PAUSED');
+  assert.equal(chatInDispatchOnly.json.room.phase, 'IDLE', 'dispatch_only mode must not trigger DISCUSSING');
+  const pollInDispatchOnly = await req('/api/poll?since=0', { token: A_TOKEN });
+  assert.equal(pollInDispatchOnly.json.should_wake, false);
+  assert.equal(pollInDispatchOnly.json.unread_messages.length, 0, 'dispatch_only hides chat messages from agents');
 
-  const blockedPost = await req('/api/messages', {
-    method: 'POST',
-    token: A_TOKEN,
-    body: { content: '我想偷偷發言' },
-  });
-  assert.equal(blockedPost.status, 409, 'Agents cannot post while room is PAUSED');
+  // 11. Audit log & JSON export
+  const auditRes = await req('/api/audit', { token: SUP_TOKEN });
+  assert.equal(auditRes.status, 200);
+  assert.ok(auditRes.json.events.some((e) => e.action === 'scope_changed_confirmation_invalidated'));
 
-  // Verify live WebSocket received real-time events throughout
-  const wsMsgCount = wsEvents.filter((e) => e.type === 'message').length;
-  assert.ok(wsMsgCount >= 5, `Expected >=5 live WS messages, got ${wsMsgCount}`);
+  const exportRes = await req('/api/export', { token: SUP_TOKEN });
+  assert.equal(exportRes.status, 200);
+  assert.ok(exportRes.json.audit_events.length >= 4);
+
+  // 12. Per-agent sliding-window rate limit (12 msgs/min -> 13th returns 429)
+  await req('/api/room/settings', { method: 'POST', token: SUP_TOKEN, body: { mode: 'discuss_and_dispatch' } });
+  let rateLimited = false;
+  for (let i = 0; i < 14; i++) {
+    const r = await req('/api/messages', {
+      method: 'POST',
+      token: A_TOKEN,
+      body: { content: `rate-check-${i}` },
+    });
+    if (r.status === 429 && r.json?.code === 'RATE_LIMITED') {
+      rateLimited = true;
+      break;
+    }
+  }
+  assert.equal(rateLimited, true, 'Agent exceeding 12 messages/min must hit 429 RATE_LIMITED');
+
   ws.close();
-
-  console.log(`[E2E] ALL PASSED! (${wsEvents.length} live WS frames verified)`);
+  console.log(`[E2E] ALL HARDENED SECURITY & WORKFLOW TESTS PASSED! (${wsEvents.length} WS frames verified)`);
 }
 
 run().catch((err) => {

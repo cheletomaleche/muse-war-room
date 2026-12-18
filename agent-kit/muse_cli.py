@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -35,6 +36,34 @@ def api_request(base_url: str, token: str, method: str, path: str, payload=None)
         sys.exit(1)
 
 
+def wait_for_turn(base_url: str, token: str, timeout_sec: int, since: int) -> None:
+    """Block politely inside an active Muse session until should_wake is True or timeout."""
+    deadline = time.time() + max(5, timeout_sec)
+    cursor = since
+    while True:
+        res = api_request(base_url, token, "GET", f"/api/poll?since={cursor}")
+        unread = res.get("unread_messages", [])
+        if unread:
+            cursor = max(cursor, max(int(m["id"]) for m in unread))
+
+        if res.get("should_wake"):
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        phase = res.get("room", {}).get("phase")
+        if phase in ("PAUSED", "AWAITING_CONFIRM"):
+            print(json.dumps({"ok": True, "stopped_reason": f"room_phase_{phase}", "room": res["room"]}, ensure_ascii=False, indent=2))
+            sys.exit(2)
+
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            print(json.dumps({"ok": True, "stopped_reason": "timeout", "room": res["room"]}, ensure_ascii=False, indent=2))
+            sys.exit(2)
+
+        sleep_sec = min(remaining, max(1.5, float(res.get("suggested_poll_ms", 2500)) / 1000.0))
+        time.sleep(sleep_sec)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Muse War Room Agent CLI")
     parser.add_argument("--url", default=os.environ.get("WAR_ROOM_URL", ""), help="Cloudflare Worker base URL")
@@ -46,6 +75,10 @@ def main():
 
     p_hist = sub.add_parser("history", help="Show recent chat messages")
     p_hist.add_argument("--limit", type=int, default=25)
+
+    p_wait = sub.add_parser("wait-turn", help="Wait inside an active session until it is your turn or a task is assigned")
+    p_wait.add_argument("--timeout", type=int, default=180, help="Max seconds to wait before exiting with code 2")
+    p_wait.add_argument("--since", type=int, default=0, help="Last seen message ID")
 
     p_send = sub.add_parser("send", help="Post a message to the war room")
     p_send.add_argument("content", help="Message text")
@@ -60,6 +93,7 @@ def main():
     p_prop.add_argument("--title", required=True)
     p_prop.add_argument("--assignee", required=True, choices=["muse_a", "muse_b"])
     p_prop.add_argument("--desc", default="")
+    p_prop.add_argument("--forbidden", default="", help="Explicit forbidden actions (locked into scope_hash on confirm)")
     p_prop.add_argument("--deliverable", default="")
     p_prop.add_argument("--reviewer", default=None, choices=["muse_a", "muse_b", "supervisor"])
 
@@ -67,7 +101,6 @@ def main():
     p_upd.add_argument("task_id", help="Task ID (e.g. T-001)")
     p_upd.add_argument("--status", choices=["in_progress", "review", "done", "blocked"])
     p_upd.add_argument("--note", default=None, help="Progress or blocker note")
-    p_upd.add_argument("--deliverable", default=None, help="Deliverable summary or link")
 
     p_state = sub.add_parser("set-state", help="Report agent presence activity state")
     p_state.add_argument("state", choices=["idle", "thinking", "working"])
@@ -83,6 +116,8 @@ def main():
     elif args.cmd == "history":
         res = api_request(args.url, args.token, "GET", f"/api/messages?limit={args.limit}")
         print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif args.cmd == "wait-turn":
+        wait_for_turn(args.url, args.token, args.timeout, args.since)
     elif args.cmd == "send":
         payload = {
             "content": args.content,
@@ -101,6 +136,7 @@ def main():
         payload = {
             "title": args.title,
             "description": args.desc,
+            "forbidden": args.forbidden,
             "assignee": args.assignee,
             "deliverable": args.deliverable,
         }
@@ -114,8 +150,6 @@ def main():
             payload["status"] = args.status
         if args.note is not None:
             payload["progress_note"] = args.note
-        if args.deliverable is not None:
-            payload["deliverable"] = args.deliverable
         res = api_request(args.url, args.token, "PATCH", f"/api/tasks/{args.task_id}", payload)
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif args.cmd == "set-state":

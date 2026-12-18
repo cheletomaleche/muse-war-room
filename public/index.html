@@ -62,6 +62,7 @@
           </div>
           <div class="meta-strip">
             <span id="phase-badge" class="phase-badge phase-IDLE">待機中</span>
+            <span id="mode-badge" class="mono-pill" title="互動模式（可在設定切換）">討論＋派單</span>
             <span id="turn-counter" class="mono-pill" title="AI 本輪討論發言次數 / 上限">討論輪次 0 / 6</span>
             <span id="active-topic-label" class="topic-snippet hidden"></span>
           </div>
@@ -183,8 +184,11 @@
           <label class="field-label" for="task-title-input">任務標題</label>
           <input id="task-title-input" class="text-input" type="text" placeholder="例：整理 Cloudflare Workers 免費額度限制" required />
 
-          <label class="field-label" for="task-desc-input">說明與邊界</label>
-          <textarea id="task-desc-input" class="text-area" rows="2" placeholder="明確說明要做什麼、不要做什麼…"></textarea>
+          <label class="field-label" for="task-desc-input">說明與範圍</label>
+          <textarea id="task-desc-input" class="text-area" rows="2" placeholder="明確說明要做什麼…"></textarea>
+
+          <label class="field-label" for="task-forbidden-input">禁止事項（選填，受 scope_hash 鎖定）</label>
+          <input id="task-forbidden-input" class="text-input" type="text" placeholder="例：禁止對外寄信、禁止動生產環境設定" />
 
           <label class="field-label" for="task-deliverable-input">預期交付物</label>
           <input id="task-deliverable-input" class="text-input" type="text" placeholder="例：結構化比較表 + 官方來源連結" />
@@ -254,6 +258,12 @@
         <label class="field-label" for="set-room-title">戰情室名稱</label>
         <input id="set-room-title" class="text-input" type="text" required />
 
+        <label class="field-label" for="set-room-mode">互動模式</label>
+        <select id="set-room-mode" class="select-input">
+          <option value="discuss_and_dispatch">討論＋派單（允許受控即時討論，確認後平行分工）</option>
+          <option value="dispatch_only">純派單模式（禁止 AI 互聊，只執行已確認任務卡）</option>
+        </select>
+
         <div class="settings-split">
           <div>
             <label class="field-label" for="set-a-name">Muse A 名稱</label>
@@ -271,7 +281,7 @@
 
         <div class="settings-split">
           <div>
-            <label class="field-label" for="set-max-turns">單輪討論上限（防互聊迴圈）</label>
+            <label class="field-label" for="set-max-turns">單輪討論上限</label>
             <input id="set-max-turns" class="text-input mono-input" type="number" min="2" max="30" required />
           </div>
           <div>
@@ -280,8 +290,22 @@
           </div>
         </div>
 
+        <div class="settings-split">
+          <div>
+            <label class="field-label" for="set-daily-limit">每日派單上限</label>
+            <input id="set-daily-limit" class="text-input mono-input" type="number" min="1" max="200" required />
+          </div>
+          <div>
+            <label class="field-label" for="set-lease-min">任務租約期限（分鐘）</label>
+            <input id="set-lease-min" class="text-input mono-input" type="number" min="5" max="1440" required />
+          </div>
+        </div>
+
         <div class="modal-footer">
-          <button id="btn-logout" type="button" class="btn btn-danger-outline btn-sm">登出 Token</button>
+          <div class="control-group">
+            <button id="btn-logout" type="button" class="btn btn-danger-outline btn-sm">登出</button>
+            <button id="btn-export" type="button" class="btn btn-ghost btn-sm">匯出 JSON</button>
+          </div>
           <button type="submit" class="btn btn-primary btn-sm">儲存設定</button>
         </div>
       </form>

@@ -996,6 +996,7 @@ html, body {
 .st-review { background: var(--agent-a-bg); color: var(--agent-a-ink); }
 .st-done { background: var(--ok-bg); color: var(--ok-ink); }
 .st-blocked { background: var(--danger-bg); color: var(--danger-ink); }
+.st-expired { background: var(--warn-bg); color: var(--warn-ink); }
 
 .task-title {
   margin: 0 0 4px;

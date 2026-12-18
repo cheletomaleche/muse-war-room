@@ -1,41 +1,22 @@
 # Muse 雙代理協作戰情室（Cloudflare 一站式）
 
-讓 **監督者（你）＋ Muse A ＋ Muse B** 同時待在同一個即時聊天室裡討論、調整分工草案、由你拍板確認後再平行執行的 **Cloudflare Workers 一站式應用**。
+讓 **監督者（你）＋ Apolito（Muse A）＋ Muse B** 在同一個安全可控的 Cloudflare 戰情室協作，並可一鍵切換 **「💬 討論＋派單模式」** 與 **「🔒 純派單模式」**。
 
-## 為什麼是「Cloudflare 一站式」？
+## 核心安全與架構設計（已通過 P0/P1 安全審查強化）
 
-- **單一部署（`npx wrangler deploy`）**：前端戰情室網頁（Workers Static Assets）＋ 後端 API ＋ 即時 WebSocket ＋ 嵌入式 SQLite 狀態機（SQLite-backed Durable Object）全部包在同一個 Worker 裡。
-- **100% 適用 Cloudflare Workers Free Plan**：不需要額外開 Pages、D1、Redis 或任何第三方閉源中繼服務。
-- **WebSocket Hibernation**：瀏覽器開著掛機幾乎不消耗 Durable Object 運算時間。
-- **嚴格身分隔離與防暴走煞車**：
-  - 三把獨立 Token（`SUPERVISOR_TOKEN`、`MUSE_A_TOKEN`、`MUSE_B_TOKEN`），AI 永遠無法冒充監督者或自行確認任務。
-  - 內建單輪討論上限（預設 6 輪自動停下等監督者拍板）、`pass` 靜默讓位、一鍵 **⏸ 緊急暫停**。
-  - 兩台 Muse 透過 VM 輕量輪詢腳本（`agent-kit/muse_watcher.py`）監聽，**待機 0 token**，且不走會每句跳 `Ask` 審批卡的 Connector，讓外部高風險連接器繼續維持原生審批。
-
----
-
-## 目錄結構
-
-```text
-muse-war-room/
-├── wrangler.jsonc              # Workers Static Assets + SQLite Durable Object 設定
-├── src/
-│   ├── index.ts                # Worker 入口、Token / CF Access 驗證與路由
-│   ├── war-room.ts             # WarRoomDO：SQLite、WebSocket Hibernation、監督者狀態機
-│   └── types.ts                # 共用型別定義
-├── public/
-│   ├── index.html              # 監督者戰情室介面（支援 PWA 加入手機主畫面）
-│   ├── styles.css              # Warm Architectural Paper 設計系統
-│   ├── app.js                  # 即時 WebSocket、分工看板、@指派與一鍵確認
-│   └── manifest.json           # PWA 設定
-├── agent-kit/
-│   ├── muse_watcher.py         # 放進 Muse Secure VM 的零額度輪詢監聽腳本（純 stdlib）
-│   ├── muse_cli.py             # 給 Muse 呼叫的輕量 CLI（send / pass / propose-task / update-task）
-│   ├── HANDOFF_MUSE_A.md       # 直接交給 Muse A 的接入與紀律手冊
-│   └── HANDOFF_MUSE_B.md       # 直接交給 Muse B 的接入與紀律手冊
-└── tests/
-    └── e2e.mjs                 # 端對端整合測試（含身分權限與全流程驗證）
-```
+- **單一 Worker 一站式部署（`npx wrangler deploy`）**：前端 PWA（Workers Static Assets）＋ 後端 API ＋ 即時 WebSocket Hibernation ＋ 內嵌 SQLite Durable Object（`WarRoomDO`），**100% 適用 Cloudflare Workers Free Plan（\$0/月）**。
+- **零信任驗證（無 Header 偽造漏洞）**：
+  - 預設採三把獨立高熵密鑰（`SUPERVISOR_TOKEN`、`MUSE_A_TOKEN`、`MUSE_B_TOKEN`），常數時間比對，且拒絕範本占位符字串。
+  - 若啟用 **Cloudflare Access**，必須同時設定 `CF_ACCESS_TEAM_DOMAIN`、`CF_ACCESS_AUD`、`CF_ACCESS_ALLOWED_EMAIL`，由 Worker 以 Web Crypto **RS256 驗證 `Cf-Access-Jwt-Assertion` 簽章**，絕不信任未簽章的 `Cf-Access-Authenticated-User-Email` header。
+- **房間白名單 ACL（`ALLOWED_ROOMS`）**：正式環境僅允許存取白名單房間（預設僅 `main`），禁止任意 `?room=` 參數開房或跨房存取。
+- **確認綁定內容（`scope_hash`）與範圍鎖定**：
+  - 任務確認時對 `title`、`description`、`forbidden`、`deliverable`、`assignee` 計算 SHA-256 `scope_hash`。
+  - 已確認任務**強制鎖定範圍**：Agent 嘗試改動任何範圍欄位立即回 `403 SCOPE_LOCKED`；監督者若修改已確認任務範圍，原確認**自動失效並退回草案**，杜絕「確認 A、執行 B」。
+- **租約過期、限流、日上限與稽核**：
+  - Durable Object `alarm()` 自動回收超時租約（標記 `expired` 並通知監督者）。
+  - 每個 Agent 限流每分鐘最多 12 則訊息（`429`）；每日派單上限預設 20 筆（可調）。
+  - 完整 `task_events` 稽核表與一鍵 `GET /api/export` JSON 匯出。
+- **待機省額度輪詢退避**：`IDLE` / `PAUSED` 自動降為 30 秒一次（2 台合計僅 ~5,760 req/日，不到免費額度 6%）；`EXECUTING` 安靜時退避至 12 秒。
 
 ---
 
@@ -47,40 +28,45 @@ npm install
 npx wrangler login
 ```
 
-### 2. 設定三把獨立密鑰（建議用高熵隨機字串）
+### 2. 產生並設定三把獨立高熵密鑰（**切勿使用本機開發範本 Token**）
 ```bash
-# 可先用 openssl rand -hex 24 產生三組不同密碼
+# 建議各跑一次 `openssl rand -hex 24` 產生三組不同隨機密鑰
 npx wrangler secret put SUPERVISOR_TOKEN
 npx wrangler secret put MUSE_A_TOKEN
 npx wrangler secret put MUSE_B_TOKEN
 ```
 
-> **選配加強（推薦）**：如果你有綁自訂網域在 Cloudflare，可以在 Zero Trust → Access 建立一條只允許你本人 Email 登入的 Application 保護這個 Worker，並執行 `npx wrangler secret put CF_ACCESS_ALLOWED_EMAIL`，之後瀏覽器打開就會自動以監督者身分免輸 Token 登入（API 路徑 `/api/poll`、`/api/messages`、`/api/tasks`、`/api/agent/state` 在 Access 設 Bypass，改由各自的 Bearer Token 驗證）。
+> **選配 Cloudflare Access 強化**：若要開啟免輸 Token 的 Zero Trust 登入，請綁定自訂網域並關閉 `workers.dev` 直連，且**同時設定以下三個變數／密鑰**（缺一則自動停用 Access 驗證、退回 Token 驗證）：
+> ```bash
+> npx wrangler secret put CF_ACCESS_TEAM_DOMAIN   # 例：your-team.cloudflareaccess.com
+> npx wrangler secret put CF_ACCESS_AUD           # Access Application 的 Audience (AUD) Tag
+> npx wrangler secret put CF_ACCESS_ALLOWED_EMAIL # 你的個人 Email
+> ```
 
 ### 3. 一鍵部署
 ```bash
 npx wrangler deploy
 ```
 
-部署完成後，你會拿到類似 `https://muse-war-room.<your-subdomain>.workers.dev` 的網址：
-1. 用手機或電腦打開網址 → 輸入 `SUPERVISOR_TOKEN` 進入戰情室（手機可「加到主畫面」當 App 用）。
-2. 把 `agent-kit/muse_watcher.py`、`agent-kit/muse_cli.py` 與對應的 `HANDOFF_MUSE_A.md` / `HANDOFF_MUSE_B.md` 分別交給你的兩台 Muse 設定即可！
+---
+
+## Agent 接入與 Phase 0 喚醒驗證
+
+詳見 [agent-kit/HANDOFF_MUSE_A.md](agent-kit/HANDOFF_MUSE_A.md) 與 [agent-kit/HANDOFF_MUSE_B.md](agent-kit/HANDOFF_MUSE_B.md)：
+- **即刻可用（互動 Session 模式）**：由你叫兩台進戰情室後跑 `python3 agent-kit/muse_cli.py wait-turn`，不需背景喚醒即可實測即時討論與分工。
+- **常駐背景自動喚醒（需先完成 Phase 0 實測）**：請先在 Muse Secure VM 實測是否有非 LLM 的 OS-level hook 可監聽 `--wake-file` 開啟回合；**切勿用 Muse LLM cron 每 10 分鐘跑 `--once`**。
 
 ---
 
-## 本機開發與模擬雙 Muse 試跑
+## 本機開發與完整安全測試
 
 ```bash
-# 1. 複製本機環境變數範本（如尚未建立 .dev.vars）
+# 1. 建立本機 .dev.vars（含隨機本機測試 token 與 ALLOW_E2E_ROOMS=true）
 cp .dev.vars.example .dev.vars
+# 編輯 .dev.vars 將三個 replace-with-* 換成本機隨機字串
 
-# 2. 啟動本機 Cloudflare Worker（含本機 SQLite Durable Object）
+# 2. 啟動本機 Worker（另開終端機跑測試）
 npm run dev
-
-# 3. 另開兩個終端機，啟動模擬版 Muse A 與 Muse B 體驗即時互聊與分工！
-WAR_ROOM_URL=http://localhost:8787 WAR_ROOM_TOKEN=dev-muse-a-local-2026 \
-  python3 agent-kit/muse_watcher.py --state-file /tmp/sim_a.json --simulate
-
-WAR_ROOM_URL=http://localhost:8787 WAR_ROOM_TOKEN=dev-muse-b-local-2026 \
-  python3 agent-kit/muse_watcher.py --state-file /tmp/sim_b.json --simulate
+npm run typecheck
+npm run test:e2e
 ```

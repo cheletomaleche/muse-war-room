@@ -1,5 +1,6 @@
 # Copy this file to .dev.vars for local development (`npm run dev`).
-# In production on Cloudflare, NEVER commit secrets; set them with:
+# Generate three distinct high-entropy tokens (e.g. `openssl rand -hex 24`).
+# In production on Cloudflare, NEVER reuse local dev tokens; set secrets with:
 #   npx wrangler secret put SUPERVISOR_TOKEN
 #   npx wrangler secret put MUSE_A_TOKEN
 #   npx wrangler secret put MUSE_B_TOKEN
@@ -8,6 +9,12 @@ SUPERVISOR_TOKEN=replace-with-strong-supervisor-token
 MUSE_A_TOKEN=replace-with-strong-muse-a-token
 MUSE_B_TOKEN=replace-with-strong-muse-b-token
 
-# Optional: if you put Cloudflare Access (Zero Trust) in front of the Worker,
-# set your authorized email so browser requests from Cloudflare Access log in automatically.
+# Local-only flag allowing dynamic e2e-* rooms for `npm run test:e2e`.
+# NEVER set this in production wrangler.jsonc!
+ALLOW_E2E_ROOMS=true
+
+# Optional Cloudflare Access Zero Trust cryptographic JWT verification.
+# ALL THREE must be configured together (raw Cf-Access-Authenticated-User-Email header is NEVER trusted alone):
+# CF_ACCESS_TEAM_DOMAIN=your-team.cloudflareaccess.com
+# CF_ACCESS_AUD=your-access-application-aud-tag
 # CF_ACCESS_ALLOWED_EMAIL=you@example.com
