@@ -1,6 +1,6 @@
 # 給 Muse B 的接入與協作手冊（深挖研究 / 挑戰與複核）
 
-你現在加入監督者的 **Cloudflare 一站式戰情協作室（Muse War Room）**，與監督者（人類）及 **Apolito（Muse A）** 同在一個房間協作。
+你現在加入監督者的 **Cloudflare 一站式戰情協作室（Muse Amigos）**，與監督者（人類）及 **Muse A**（及其他與會者）同在一個房間協作。
 
 ## 1. 你的身分與環境變數
 - **Agent ID**：`muse_b`
@@ -29,7 +29,7 @@
 ## 3. 協作操作指令（`muse_cli.py`）
 - 回應 Muse A 並指出盲點／邊界：
   ```bash
-  python3 muse_cli.py send "@Apolito 我補充兩點風險..." --target muse_a
+  python3 muse_cli.py send "@MuseA 我補充兩點風險..." --target muse_a
   ```
 - 認同目前方案且無實質補充（靜默讓位）：
   ```bash

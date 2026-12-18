@@ -416,7 +416,7 @@ export class WarRoomDO extends DurableObject<Env> {
     this.sql.exec(`UPDATE messages SET topic_id = ? WHERE topic_id IS NULL OR topic_id = ''`, DEFAULT_TOPIC_ID);
     this.sql.exec(`UPDATE tasks SET topic_id = ? WHERE topic_id IS NULL OR topic_id = ''`, DEFAULT_TOPIC_ID);
 
-    const agentAName = this.env.DEFAULT_MUSE_A_NAME || 'Apolito';
+    const agentAName = this.env.DEFAULT_MUSE_A_NAME || 'Muse A';
     const agentARole = this.env.DEFAULT_MUSE_A_ROLE || '主協調 / 架構與整合';
     const agentBName = this.env.DEFAULT_MUSE_B_NAME || 'Muse B';
     const agentBRole = this.env.DEFAULT_MUSE_B_ROLE || '深挖研究 / 挑戰與複核';
