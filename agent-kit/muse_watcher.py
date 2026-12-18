@@ -39,6 +39,7 @@ def http_json(base_url: str, token: str, method: str, path: str, payload=None):
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/json",
+        "User-Agent": "MuseWarRoomWatcher/1.0",
     }
     if data is not None:
         headers["Content-Type"] = "application/json; charset=utf-8"

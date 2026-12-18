@@ -17,6 +17,7 @@ def api_request(base_url: str, token: str, method: str, path: str, payload=None)
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/json",
+        "User-Agent": "MuseWarRoomCLI/1.0",
     }
     if payload is not None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
