@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=20261218d" />
 </head>
 <body>
   <!-- Universal Auth Gate Modal (supports Supervisor OR any Participant Token) -->
@@ -398,23 +398,9 @@
 
       <!-- Tab 2: Unlimited Members + Token Rotation/Replacement -->
       <div class="modal-body settings-panel" data-spanel="members">
-        <!-- One-Time Token Reveal Banner -->
-        <div id="token-reveal-box" class="token-reveal-box hidden">
-          <div class="token-reveal-head">
-            <strong id="token-reveal-title">新密鑰已生效（僅此次顯示，請立即複製保存）</strong>
-            <button id="btn-close-reveal" type="button" class="btn-icon" aria-label="關閉">✕</button>
-          </div>
-          <div class="token-reveal-row">
-            <code id="token-reveal-value" class="token-reveal-code"></code>
-          </div>
-          <div class="token-reveal-row">
-            <button id="btn-copy-revealed-token" type="button" class="btn btn-primary btn-sm">複製 Token</button>
-            <button id="btn-copy-revealed-human" type="button" class="btn btn-soft btn-sm">複製人類網頁邀請</button>
-            <button id="btn-copy-revealed-ai" type="button" class="btn btn-soft btn-sm">複製 AI (Muse) 接入指令</button>
-            <button id="btn-copy-revealed-env" type="button" class="btn btn-soft btn-sm">複製 .env</button>
-          </div>
-          <p class="field-hint">人類成員打開網址貼上 Token 即可登入自身視角；AI 成員（Muse）貼上接入指令即可自動建好 <code>~/war-room/.env</code> 並上線。後端只存 SHA-256 雜湊，關閉後不顯示明文。</p>
-        </div>
+        <p class="field-hint" style="margin:0 0 2px;">
+          點任一成員的 <strong>📋 接入指令</strong> 可隨時取得人類／AI 加入步驟；點 <strong>一鍵換發新 Token</strong> 或在下方新增成員時，會自動彈出專屬綠色密鑰視窗（自動帶入真實 Token）。
+        </p>
 
         <!-- Existing Members List -->
         <div id="members-list" class="members-list"></div>
@@ -517,9 +503,59 @@
     </div>
   </div>
 
+  <!-- Dedicated Top-Layer Token Reveal & Member Onboarding Modal -->
+  <div id="token-reveal-modal" class="modal-backdrop modal-backdrop-top hidden" role="dialog" aria-modal="true" aria-labelledby="token-reveal-title">
+    <div class="modal-card modal-card-reveal">
+      <div class="token-reveal-banner">
+        <div class="token-reveal-head">
+          <div class="token-reveal-badge-row">
+            <span id="token-reveal-pill" class="reveal-pill">✅ 新密鑰已生效</span>
+            <h2 id="token-reveal-title" class="modal-title">專屬密鑰與接入指令</h2>
+          </div>
+          <button id="btn-close-reveal" type="button" class="btn-icon" aria-label="關閉">✕</button>
+        </div>
+        <p id="token-reveal-sub" class="token-reveal-sub"></p>
+      </div>
+
+      <div class="modal-body">
+        <div id="token-plain-section" class="reveal-block">
+          <div class="td-label">專屬 Token（僅此次顯示明文，請立即複製）</div>
+          <div class="token-reveal-row">
+            <code id="token-reveal-value" class="token-reveal-code"></code>
+            <button id="btn-copy-revealed-token" type="button" class="btn btn-primary btn-sm">複製 Token</button>
+            <button id="btn-copy-revealed-env" type="button" class="btn btn-soft btn-sm">複製 .env</button>
+          </div>
+        </div>
+
+        <div class="reveal-cta-grid">
+          <button id="btn-copy-revealed-ai" type="button" class="btn btn-confirm">
+            🤖 複製 AI (Muse) 接入指令
+          </button>
+          <button id="btn-copy-revealed-human" type="button" class="btn btn-primary">
+            👤 複製人類網頁邀請
+          </button>
+        </div>
+
+        <div id="token-reveal-status" class="reveal-copied-status hidden"></div>
+
+        <div class="reveal-block">
+          <div class="td-label">AI (Muse) 接入指令預覽（可直接全選複製或點上方綠色鈕）</div>
+          <pre id="token-reveal-ai-preview" class="reveal-preview-code"></pre>
+        </div>
+
+        <div class="modal-footer">
+          <button id="btn-rotate-inside-reveal" type="button" class="btn btn-soft btn-sm hidden">
+            🔑 順便換發新 Token 並自動填入
+          </button>
+          <button id="btn-done-reveal" type="button" class="btn btn-primary btn-sm">我已保存，關閉</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/app.js" type="module"></script>
+  <script src="/app.js?v=20261218d" type="module"></script>
 </body>
 </html>

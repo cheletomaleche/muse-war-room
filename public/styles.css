@@ -1825,21 +1825,105 @@ body {
   margin-bottom: 2px;
 }
 
-.token-reveal-box {
+.modal-backdrop-top {
+  z-index: 160;
+  background: rgba(16, 20, 28, 0.54);
+}
+
+.modal-card-reveal {
+  max-width: 620px;
+}
+
+.token-reveal-banner {
   background: var(--ok-soft);
-  color: #0F3E23;
-  border-radius: var(--radius-md);
-  padding: 12px 14px;
+  color: var(--ok);
+  padding: 16px 22px 14px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .token-reveal-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 13px;
+  gap: 10px;
+}
+
+.token-reveal-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.token-reveal-banner .modal-title {
+  color: var(--ink-primary);
+  font-size: 16px;
+}
+
+.reveal-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--ok);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.token-reveal-sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.reveal-block {
+  background: var(--bg-surface-soft);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.reveal-cta-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.reveal-cta-grid .btn {
+  padding: 11px 14px;
+  font-size: 13.5px;
+}
+
+.reveal-copied-status {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--ok-soft);
+  color: var(--ok);
+  font-size: 12.5px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.reveal-preview-code {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 190px;
+  overflow-y: auto;
+  user-select: all;
 }
 
 .token-reveal-row {
@@ -1859,6 +1943,12 @@ body {
   background: var(--bg-surface);
   color: var(--ink-primary);
   word-break: break-all;
+  user-select: all;
+}
+
+.btn-arm-confirm {
+  background: var(--danger) !important;
+  color: #ffffff !important;
 }
 
 .security-cards {
@@ -1963,7 +2053,8 @@ body {
   .msg-actions {
     opacity: 0.85;
   }
-  .settings-split {
+  .settings-split,
+  .reveal-cta-grid {
     grid-template-columns: 1fr;
   }
 }
