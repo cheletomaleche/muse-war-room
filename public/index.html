@@ -81,11 +81,16 @@
 
         <!-- Primary Controls -->
         <div class="control-group">
+          <div class="layout-toggle-group" role="group" aria-label="版面比例切換">
+            <button type="button" class="layout-btn active" data-layout="70-30" title="對話 70% / 看板 30%">70/30</button>
+            <button type="button" class="layout-btn" data-layout="50-50" title="對話 50% / 看板 50%">50/50</button>
+            <button type="button" class="layout-btn" data-layout="100-0" title="收合看板，全寬對話">全寬</button>
+          </div>
           <button id="btn-pause-resume" type="button" class="btn btn-soft-danger supervisor-only" title="緊急暫停或恢復">
             ⏸ 暫停
           </button>
           <button id="btn-settings" type="button" class="btn btn-soft supervisor-only" title="房間、與會者與密鑰設定">
-            設定
+            ⚙ 設定
           </button>
           <button id="btn-participant-logout" type="button" class="btn btn-soft participant-only hidden" title="切換身分或登出">
             切換帳號
@@ -113,7 +118,7 @@
     </nav>
 
     <!-- Main 2-Column Borderless Workspace -->
-    <main class="workspace">
+    <main id="workspace" class="workspace layout-70-30">
       <!-- Left Column: Live Chat Surface -->
       <section id="pane-chat" class="chat-pane active" aria-label="即時討論室">
         <!-- Contextual Action Banner -->
@@ -170,6 +175,9 @@
           </form>
         </div>
       </section>
+
+      <!-- Draggable Column Resizer (Desktop) -->
+      <div id="workspace-resizer" class="workspace-resizer" role="separator" aria-orientation="vertical" title="左右拖曳調整對話與看板比例"></div>
 
       <!-- Right Column: Compact List-Style Task Board -->
       <aside id="pane-tasks" class="tasks-pane" aria-label="分工與確認看板">
@@ -398,10 +406,14 @@
           </div>
           <div class="token-reveal-row">
             <code id="token-reveal-value" class="token-reveal-code"></code>
+          </div>
+          <div class="token-reveal-row">
             <button id="btn-copy-revealed-token" type="button" class="btn btn-primary btn-sm">複製 Token</button>
+            <button id="btn-copy-revealed-human" type="button" class="btn btn-soft btn-sm">複製人類網頁邀請</button>
+            <button id="btn-copy-revealed-ai" type="button" class="btn btn-soft btn-sm">複製 AI (Muse) 接入指令</button>
             <button id="btn-copy-revealed-env" type="button" class="btn btn-soft btn-sm">複製 .env</button>
           </div>
-          <p class="field-hint">此 Token 可直接用於登入本戰情室網頁，或填入 Muse VM 的 <code>~/war-room/.env</code>。後端僅儲存 SHA-256 雜湊，關閉後將無法再次檢視明文。</p>
+          <p class="field-hint">人類成員打開網址貼上 Token 即可登入自身視角；AI 成員（Muse）貼上接入指令即可自動建好 <code>~/war-room/.env</code> 並上線。後端只存 SHA-256 雜湊，關閉後不顯示明文。</p>
         </div>
 
         <!-- Existing Members List -->

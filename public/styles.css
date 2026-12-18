@@ -834,13 +834,85 @@ body {
   font-size: 11px;
 }
 
-/* ==================== 2-Column Borderless Workspace ==================== */
+/* ==================== 2-Column Borderless Workspace (Resizable & Presets) ==================== */
+.layout-toggle-group {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg-surface);
+  border-radius: var(--radius-pill);
+  padding: 2px;
+  gap: 2px;
+}
+
+.layout-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.layout-btn:hover {
+  color: var(--ink-primary);
+}
+
+.layout-btn.active {
+  background: var(--sup-bg);
+  color: var(--sup-ink);
+}
+
 .workspace {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
-  gap: 14px;
+  grid-template-columns: minmax(0, 7fr) 12px minmax(260px, 3fr);
+  gap: 0;
+}
+
+.workspace.layout-70-30 {
+  grid-template-columns: minmax(0, 7fr) 12px minmax(260px, 3fr);
+}
+
+.workspace.layout-50-50 {
+  grid-template-columns: minmax(0, 1fr) 12px minmax(0, 1fr);
+}
+
+.workspace.layout-100-0 {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.workspace.layout-100-0 .workspace-resizer,
+.workspace.layout-100-0 .tasks-pane {
+  display: none;
+}
+
+.workspace-resizer {
+  cursor: col-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  touch-action: none;
+}
+
+.workspace-resizer::after {
+  content: '';
+  width: 4px;
+  height: 44px;
+  border-radius: 999px;
+  background: var(--bg-surface-muted);
+  transition: background 0.14s ease, height 0.14s ease;
+}
+
+.workspace-resizer:hover::after,
+.workspace-resizer.is-dragging::after {
+  background: var(--ink-muted);
+  height: 72px;
 }
 
 /* ==================== Left Column: Borderless Chat Surface ==================== */
@@ -1867,8 +1939,15 @@ body {
   .mobile-tabs {
     display: flex;
   }
-  .workspace {
-    grid-template-columns: 1fr;
+  .layout-toggle-group,
+  .workspace-resizer {
+    display: none !important;
+  }
+  .workspace,
+  .workspace.layout-70-30,
+  .workspace.layout-50-50,
+  .workspace.layout-100-0 {
+    grid-template-columns: 1fr !important;
   }
   .chat-pane,
   .tasks-pane {
