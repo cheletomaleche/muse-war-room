@@ -251,6 +251,12 @@
     '已開啟新議題分頁「': 'Opened new topic tab “',
     '語言 / Language': 'Language / 語言',
     '主戰情室': 'Main room',
+    '啟用中': 'Enabled',
+    '停用中': 'Disabled',
+    '最後上線：': 'Last online: ',
+    '主協調 / 架構與整合': 'Lead coordinator / architecture & integration',
+    '深挖研究 / 挑戰與複核': 'Deep research / challenge & review',
+    '與會者': 'Participant',
     '即時連線': 'Live',
     '輪次': 'Rounds',
     '日派單': 'Daily dispatches',
@@ -304,6 +310,9 @@
         var v = el.getAttribute(a);
         if (v && /[\u4e00-\u9fff]/.test(v)) el.setAttribute(a, translateText(v));
       });
+    });
+    document.querySelectorAll('input').forEach(function (el) {
+      if (el.value && DICT[el.value.trim()]) el.value = DICT[el.value.trim()];
     });
     document.title = 'Muse Amigos · Cloudflare War Room';
   }
