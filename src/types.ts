@@ -2,7 +2,14 @@ export type AgentId = string;
 export type AuthRole = 'supervisor' | AgentId;
 export type SenderId = AuthRole | 'system';
 
-export type RoomMode = 'discuss_and_dispatch' | 'dispatch_only';
+export type RoomMode =
+  | 'discuss_and_dispatch'
+  | 'brainstorm'
+  | 'debate_review'
+  | 'standup_sync'
+  | 'dispatch_only';
+
+export type UiTheme = 'paper' | 'midnight' | 'sage' | 'lavender';
 
 export type RoomPhase =
   | 'IDLE'
@@ -87,6 +94,7 @@ export interface RoomState {
   supervisor_name: string;
   supervisor_title: string;
   mode: RoomMode;
+  ui_theme: UiTheme;
   phase: RoomPhase;
   next_speaker: AgentId | null;
   turn_seq: number;
@@ -107,6 +115,7 @@ export interface RoomState {
 export interface MessageReplyMeta {
   reply_to_id?: number;
   reply_to_sender?: string;
+  reply_to_sender_id?: SenderId;
   reply_to_excerpt?: string;
   ready_for_confirm?: boolean;
   [key: string]: unknown;
@@ -193,6 +202,7 @@ export interface PollResponse {
   topic_id: string;
   server_time: number;
   room: RoomState;
+  mode_guidance: string;
   should_wake: boolean;
   wake_reason: string | null;
   wake_key: string | null;

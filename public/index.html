@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Muse 協作戰情室 · Cloudflare War Room</title>
+  <title>Muse Amigos · Cloudflare War Room</title>
   <meta name="description" content="監督者與多位 Meta Muse AI 及協作者即時討論、確認分工與平行執行的 Cloudflare 一站式無邊框戰情室。" />
   <meta name="theme-color" content="#F2F1EC" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%231D2330'/%3E%3Ccircle cx='11.5' cy='16' r='4.2' fill='%2314B8A6'/%3E%3Ccircle cx='20.5' cy='16' r='4.2' fill='%23F59E0B'/%3E%3C/svg%3E" />
@@ -18,7 +18,7 @@
   <div id="auth-gate" class="auth-gate" role="dialog" aria-modal="true" aria-labelledby="auth-title">
     <div class="auth-card">
       <div class="auth-eyebrow">CLOUDFLARE WAR ROOM · ROLE-AWARE ACCESS</div>
-      <h2 id="auth-title" class="auth-heading">進入 Muse 協作戰情室</h2>
+      <h2 id="auth-title" class="auth-heading">進入 Muse Amigos</h2>
       <p class="auth-desc">
         請輸入你的 <strong>存取 Token</strong>（可使用監督者密鑰，或任一位與會者的專屬 Token 登入，系統將自動帶入對應身分與專屬資料視角）。
       </p>
@@ -53,7 +53,8 @@
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand-title-row">
-          <h1 id="room-title" class="room-title">Muse 協作戰情室</h1>
+          <h1 id="room-title" class="room-title" title="點擊可修改戰情室名稱">Muse Amigos</h1>
+          <button id="btn-rename-room" type="button" class="btn-rename-inline supervisor-only" title="快速更改房間名稱" aria-label="修改房間名稱">✎</button>
           <span id="ws-status" class="conn-badge conn-connecting" title="即時連線狀態">
             <span class="conn-dot"></span>
             <span id="ws-status-text">連線中</span>
@@ -62,13 +63,20 @@
         </div>
         <div class="meta-strip">
           <span id="phase-badge" class="phase-badge phase-IDLE">待機中</span>
-          <span id="mode-badge" class="meta-pill" title="互動模式">💬 討論＋派單</span>
+          <select id="topbar-mode-select" class="mode-select-pill supervisor-only" aria-label="切換互動模式" title="快速切換互動模式主題">
+            <option value="discuss_and_dispatch">💬 討論＋派單</option>
+            <option value="brainstorm">💡 腦力激盪</option>
+            <option value="debate_review">⚔️ 紅藍攻防／審查</option>
+            <option value="standup_sync">📋 輪流簡報同步</option>
+            <option value="dispatch_only">🔒 純派單模式</option>
+          </select>
+          <span id="mode-badge" class="meta-pill participant-only hidden" title="互動模式">💬 討論＋派單</span>
           <span id="turn-counter" class="meta-pill mono-text" title="討論輪次與每日派單統計">討論輪次 0 / 6</span>
         </div>
       </div>
 
       <div class="topbar-right">
-        <!-- Dynamic Participant Live Presence Strip -->
+        <!-- Dynamic Participant Live Presence Strip (click chip as Supervisor to quick-rename) -->
         <div id="presence-group" class="presence-group" aria-label="與會者連線狀態"></div>
 
         <!-- Primary Controls -->
@@ -144,7 +152,10 @@
             <button id="btn-cancel-quote" type="button" class="btn-icon" aria-label="取消引用">✕</button>
           </div>
 
-          <div id="quick-chips" class="quick-chips" aria-label="快捷指令"></div>
+          <div class="composer-meta-row">
+            <span id="composer-as-badge" class="composer-as-badge"></span>
+            <div id="quick-chips" class="quick-chips" aria-label="快捷指令"></div>
+          </div>
 
           <form id="composer-form" class="composer-form">
             <textarea
@@ -324,11 +335,27 @@
           </div>
         </div>
 
-        <label class="field-label" for="set-room-mode">互動模式</label>
-        <select id="set-room-mode" class="select-input">
-          <option value="discuss_and_dispatch">討論＋派單（允許受控即時討論，確認後平行分工）</option>
-          <option value="dispatch_only">純派單模式（禁止 AI 互聊，只執行已確認任務卡）</option>
-        </select>
+        <div class="settings-split">
+          <div>
+            <label class="field-label" for="set-room-mode">互動模式主題</label>
+            <select id="set-room-mode" class="select-input">
+              <option value="discuss_and_dispatch">💬 討論＋派單（標準戰情，收斂後提草案）</option>
+              <option value="brainstorm">💡 腦力激盪（放寬輪次，發散創意共創）</option>
+              <option value="debate_review">⚔️ 紅藍攻防／審查（反方挑錯、挑戰風險）</option>
+              <option value="standup_sync">📋 輪流簡報同步（每人回報 1 輪即收斂）</option>
+              <option value="dispatch_only">🔒 純派單模式（禁止互聊，只跑任務卡）</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="set-ui-theme">介面外觀主題</label>
+            <select id="set-ui-theme" class="select-input">
+              <option value="paper">溫潤紙張（暖石白）</option>
+              <option value="midnight">深夜墨藍（無邊框深色）</option>
+              <option value="sage">霧林青綠（柔和植物綠）</option>
+              <option value="lavender">晨霧暮紫（優雅冷灰紫）</option>
+            </select>
+          </div>
+        </div>
 
         <div class="settings-split">
           <div>

@@ -38,6 +38,7 @@ import type {
   TaskItem,
   TaskStatus,
   TopicSummary,
+  UiTheme,
   ViewerIdentity,
 } from './types';
 
@@ -46,6 +47,38 @@ const PRESENCE_FLUSH_MS = 25_000;
 const AGENT_MSG_RATE_WINDOW_MS = 60_000;
 const AGENT_MSG_RATE_LIMIT = 12;
 const DEFAULT_TOPIC_ID = 'topic-main';
+const DEFAULT_ROOM_TITLE = 'Muse Amigos';
+
+const VALID_ROOM_MODES: RoomMode[] = [
+  'discuss_and_dispatch',
+  'brainstorm',
+  'debate_review',
+  'standup_sync',
+  'dispatch_only',
+];
+
+const VALID_UI_THEMES: UiTheme[] = ['paper', 'midnight', 'sage', 'lavender'];
+
+const MODE_GUIDANCE: Record<RoomMode, string> = {
+  discuss_and_dispatch:
+    '標準戰情模式：請與夥伴精簡討論、互補盲點，收斂後提出分工草案交監督者確認開工。',
+  brainstorm:
+    '腦力激盪模式：請積極發散提出多元想法、延伸他人靈感並比較不同切入角度，接近上限再整理候選行動方案。',
+  debate_review:
+    '紅藍攻防／審查模式：請扮演嚴格挑戰者，主動找出前一觀點的盲點、風險、成本陷阱與反例，協助監督者做出更穩健決策。',
+  standup_sync:
+    '輪流簡報同步模式：請用 3–5 點精簡回報你的進度、卡點與下一步，每位與會者輪流發言一次即自動收斂。',
+  dispatch_only:
+    '純派單模式：禁止自由互聊，僅處理已由監督者確認且 scope_hash 完好的任務卡。',
+};
+
+const MODE_SWITCH_NOTICE: Record<RoomMode, string> = {
+  discuss_and_dispatch: '💬 已切換為「討論＋派單」（標準戰情：受控討論後提分工草案）。',
+  brainstorm: '💡 已切換為「腦力激盪」（放寬發散輪次，鼓勵多元點子與創意延伸）。',
+  debate_review: '⚔️ 已切換為「紅藍攻防／審查」（鼓勵反方挑錯、風險挑戰與邊界驗證）。',
+  standup_sync: '📋 已切換為「輪流簡報同步」（每人精簡回報 1 輪即自動收斂）。',
+  dispatch_only: '🔒 已切換為「純派單模式」（停止 AI 討論互聊，僅執行已確認派單）。',
+};
 
 interface RoomMetaRow {
   room_id: string;
@@ -55,6 +88,7 @@ interface RoomMetaRow {
   supervisor_name: string;
   supervisor_title: string;
   mode: RoomMode;
+  ui_theme: UiTheme;
   phase: RoomPhase;
   next_speaker: AgentId | null;
   turn_seq: number;
@@ -304,6 +338,7 @@ export class WarRoomDO extends DurableObject<Env> {
 
     // Forward-compatible migrations for existing SQLite Durable Objects
     this.safeAlter(`ALTER TABLE room_meta ADD COLUMN mode TEXT NOT NULL DEFAULT 'discuss_and_dispatch'`);
+    this.safeAlter(`ALTER TABLE room_meta ADD COLUMN ui_theme TEXT NOT NULL DEFAULT 'paper'`);
     this.safeAlter(`ALTER TABLE room_meta ADD COLUMN daily_dispatches_day TEXT NOT NULL DEFAULT ''`);
     this.safeAlter(`ALTER TABLE room_meta ADD COLUMN daily_dispatches_used INTEGER NOT NULL DEFAULT 0`);
     this.safeAlter(`ALTER TABLE room_meta ADD COLUMN max_daily_dispatches INTEGER NOT NULL DEFAULT 20`);
@@ -336,16 +371,21 @@ export class WarRoomDO extends DurableObject<Env> {
       this.sql.exec(
         `INSERT INTO room_meta (
           id, room_id, title, topic, active_topic_id, supervisor_name, supervisor_title,
-          mode, phase, next_speaker, turn_seq, single_target_mode,
+          mode, ui_theme, phase, next_speaker, turn_seq, single_target_mode,
           ai_turns_used, max_ai_turns, exec_pings_used, max_exec_pings, consecutive_passes,
           daily_dispatches_day, daily_dispatches_used, max_daily_dispatches, lease_minutes, updated_at
-        ) VALUES (1, ?, ?, '主戰情室', ?, '監督者', '監督者', 'discuss_and_dispatch', 'IDLE', NULL, 0, 0, 0, 6, 0, 6, 0, ?, 0, 20, 60, ?)`,
+        ) VALUES (1, ?, ?, '主戰情室', ?, '監督者', '監督者', 'discuss_and_dispatch', 'paper', 'IDLE', NULL, 0, 0, 0, 6, 0, 6, 0, ?, 0, 20, 60, ?)`,
         this.env.DEFAULT_ROOM_ID || 'main',
-        'Muse 協作戰情室',
+        DEFAULT_ROOM_TITLE,
         DEFAULT_TOPIC_ID,
         today,
         now
       );
+    } else if (
+      existingMeta[0].title === 'Muse 雙代理協作戰情室' ||
+      existingMeta[0].title === 'Muse 協作戰情室'
+    ) {
+      this.sql.exec(`UPDATE room_meta SET title = ? WHERE id = 1`, DEFAULT_ROOM_TITLE);
     }
 
     const existingTopics = this.sql.exec(`SELECT id FROM topics LIMIT 1`).toArray();
@@ -647,6 +687,7 @@ export class WarRoomDO extends DurableObject<Env> {
       supervisor_name: meta.supervisor_name || '監督者',
       supervisor_title: meta.supervisor_title || '監督者',
       mode: meta.mode || 'discuss_and_dispatch',
+      ui_theme: meta.ui_theme || 'paper',
       phase: topic.phase,
       next_speaker: topic.next_speaker,
       turn_seq: topic.turn_seq,
@@ -1054,6 +1095,7 @@ export class WarRoomDO extends DurableObject<Env> {
       supervisor_name: string;
       supervisor_title: string;
       mode: RoomMode;
+      ui_theme: UiTheme;
       max_ai_turns: number;
       max_exec_pings: number;
       daily_dispatches_used: number;
@@ -1071,6 +1113,7 @@ export class WarRoomDO extends DurableObject<Env> {
         supervisor_name = ?,
         supervisor_title = ?,
         mode = ?,
+        ui_theme = ?,
         max_ai_turns = ?,
         max_exec_pings = ?,
         daily_dispatches_used = ?,
@@ -1084,6 +1127,7 @@ export class WarRoomDO extends DurableObject<Env> {
       fields.supervisor_name ?? current.supervisor_name,
       fields.supervisor_title ?? current.supervisor_title,
       fields.mode ?? current.mode,
+      fields.ui_theme ?? current.ui_theme ?? 'paper',
       fields.max_ai_turns ?? current.max_ai_turns,
       fields.max_exec_pings ?? current.max_exec_pings,
       fields.daily_dispatches_used ?? current.daily_dispatches_used,
@@ -1478,6 +1522,7 @@ export class WarRoomDO extends DurableObject<Env> {
           ...(msgMeta || {}),
           reply_to_id: quoted.id,
           reply_to_sender: quoted.sender_name,
+          reply_to_sender_id: quoted.sender,
           reply_to_excerpt: excerpt,
         };
       }
@@ -1562,18 +1607,25 @@ export class WarRoomDO extends DurableObject<Env> {
         const nextPeer = explicitPeerTarget || nextParticipant(role, enabledIds);
         const wantsConfirm = Boolean(body.ready_for_confirm);
 
-        if (nextTurns >= meta.max_ai_turns) {
+        const effectiveMaxTurns =
+          meta.mode === 'standup_sync'
+            ? Math.max(1, enabledIds.length)
+            : meta.mode === 'brainstorm'
+              ? Math.min(30, meta.max_ai_turns + 4)
+              : meta.max_ai_turns;
+
+        if (nextTurns >= effectiveMaxTurns) {
           this.updateTopicState(topicRow.id, {
             phase: 'AWAITING_CONFIRM',
             next_speaker: null,
             ai_turns_used: nextTurns,
             consecutive_passes: 0,
           });
-          this.postSystem(
-            `已達本輪討論上限（${nextTurns}/${meta.max_ai_turns}），自動暫停等待監督者拍板或點擊「繼續討論」。`,
-            undefined,
-            topicRow.id
-          );
+          const limitNotice =
+            meta.mode === 'standup_sync'
+              ? `📋 輪流簡報同步完成（共 ${nextTurns} 位與會者回報），等待監督者檢視或下達下一步。`
+              : `已達本輪討論上限（${nextTurns}/${effectiveMaxTurns}），自動暫停等待監督者拍板或點擊「繼續討論」。`;
+          this.postSystem(limitNotice, undefined, topicRow.id);
         } else if (wantsConfirm && (nextTurns >= 2 || topicRow.single_target_mode === 1)) {
           this.updateTopicState(topicRow.id, {
             phase: 'AWAITING_CONFIRM',
@@ -2312,6 +2364,7 @@ export class WarRoomDO extends DurableObject<Env> {
       supervisor_name?: string;
       supervisor_title?: string;
       mode?: RoomMode;
+      ui_theme?: UiTheme;
       max_ai_turns?: number;
       max_exec_pings?: number;
       max_daily_dispatches?: number;
@@ -2326,26 +2379,48 @@ export class WarRoomDO extends DurableObject<Env> {
 
     const agents = this.getAgentRows();
     if ((body.muse_a_name !== undefined || body.muse_a_role !== undefined) && agents.muse_a) {
+      const nextAName = body.muse_a_name?.trim().slice(0, 32) || agents.muse_a.name;
       this.sql.exec(
         `UPDATE agents SET name = ?, role = ? WHERE id = 'muse_a'`,
-        body.muse_a_name?.trim() || agents.muse_a.name,
+        nextAName,
         body.muse_a_role?.trim() ?? agents.muse_a.role
       );
+      if (nextAName !== agents.muse_a.name) {
+        this.sql.exec(`UPDATE messages SET sender_name = ? WHERE sender = 'muse_a'`, nextAName);
+      }
     }
     if ((body.muse_b_name !== undefined || body.muse_b_role !== undefined) && agents.muse_b) {
+      const nextBName = body.muse_b_name?.trim().slice(0, 32) || agents.muse_b.name;
       this.sql.exec(
         `UPDATE agents SET name = ?, role = ? WHERE id = 'muse_b'`,
-        body.muse_b_name?.trim() || agents.muse_b.name,
+        nextBName,
         body.muse_b_role?.trim() ?? agents.muse_b.role
       );
+      if (nextBName !== agents.muse_b.name) {
+        this.sql.exec(`UPDATE messages SET sender_name = ? WHERE sender = 'muse_b'`, nextBName);
+      }
     }
 
     const meta = this.getMetaRow();
     const activeTopic = this.resolveTopicRow(meta.active_topic_id);
     const nextMode: RoomMode =
-      body.mode === 'dispatch_only' || body.mode === 'discuss_and_dispatch'
-        ? body.mode
-        : meta.mode;
+      body.mode && VALID_ROOM_MODES.includes(body.mode) ? body.mode : meta.mode;
+    const nextTheme: UiTheme =
+      body.ui_theme && VALID_UI_THEMES.includes(body.ui_theme)
+        ? body.ui_theme
+        : meta.ui_theme || 'paper';
+
+    const nextSupervisorName =
+      body.supervisor_name !== undefined
+        ? body.supervisor_name.trim().slice(0, 32) || '監督者'
+        : meta.supervisor_name;
+
+    if (nextSupervisorName !== meta.supervisor_name) {
+      this.sql.exec(
+        `UPDATE messages SET sender_name = ? WHERE sender = 'supervisor'`,
+        nextSupervisorName
+      );
+    }
 
     const modeSwitchedToDispatchOnly =
       nextMode === 'dispatch_only' &&
@@ -2353,16 +2428,14 @@ export class WarRoomDO extends DurableObject<Env> {
       activeTopic.phase === 'DISCUSSING';
 
     this.updateRoomMeta({
-      title: body.title?.trim() || meta.title,
-      supervisor_name:
-        body.supervisor_name !== undefined
-          ? body.supervisor_name.trim().slice(0, 32) || '監督者'
-          : meta.supervisor_name,
+      title: body.title?.trim().slice(0, 48) || meta.title,
+      supervisor_name: nextSupervisorName,
       supervisor_title:
         body.supervisor_title !== undefined
           ? body.supervisor_title.trim().slice(0, 20) || '監督者'
           : meta.supervisor_title,
       mode: nextMode,
+      ui_theme: nextTheme,
       max_ai_turns:
         body.max_ai_turns !== undefined
           ? clampInt(body.max_ai_turns, 2, 30, meta.max_ai_turns)
@@ -2388,15 +2461,9 @@ export class WarRoomDO extends DurableObject<Env> {
       this.updateTopicState(activeTopic.id, { phase: 'IDLE', next_speaker: null });
     }
 
-    if (body.mode && body.mode !== meta.mode) {
+    if (body.mode && nextMode !== meta.mode) {
       this.recordAudit('supervisor', 'room_mode_changed', null, { from: meta.mode, to: nextMode });
-      this.postSystem(
-        nextMode === 'dispatch_only'
-          ? '🔒 監督者已切換為「純派單模式」（停止 AI 討論互聊，僅執行已確認派單）。'
-          : '💬 監督者已切換為「討論＋派單模式」（允許受控即時討論與確認分工）。',
-        undefined,
-        activeTopic.id
-      );
+      this.postSystem(MODE_SWITCH_NOTICE[nextMode], undefined, activeTopic.id);
     }
 
     return jsonResponse({ ok: true, room: this.buildRoomState() });
@@ -2577,6 +2644,10 @@ export class WarRoomDO extends DurableObject<Env> {
       memberId
     );
 
+    if (nextName !== existing.name) {
+      this.sql.exec(`UPDATE messages SET sender_name = ? WHERE sender = ?`, nextName, memberId);
+    }
+
     if (nextEnabled === 0) {
       this.sql.exec(`DELETE FROM ws_tickets WHERE role = ?`, memberId);
     }
@@ -2738,6 +2809,7 @@ export class WarRoomDO extends DurableObject<Env> {
       topic_id: chosenTopic.id,
       server_time: Date.now(),
       room: this.buildRoomState(chosenTopic.id),
+      mode_guidance: MODE_GUIDANCE[meta.mode || 'discuss_and_dispatch'],
       should_wake: decision.should_wake,
       wake_reason: decision.wake_reason,
       wake_key: decision.wake_key,

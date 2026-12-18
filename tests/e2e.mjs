@@ -391,8 +391,37 @@ async function run() {
   assert.equal(resetB.status, 200);
   assert.equal((await req('/api/auth/check', { token: B_TOKEN })).status, 200);
 
+  // 18. Default title 'Muse Amigos', 5 interactive modes + mode_guidance, ui_theme, and live rename sync
+  assert.equal(resetB.json.room.title, 'Muse Amigos', 'Default room title must be Muse Amigos');
+  const themeModeRes = await req('/api/room/settings', {
+    method: 'POST',
+    token: SUP_TOKEN,
+    body: { title: 'Muse Amigos VIP', mode: 'debate_review', ui_theme: 'midnight' },
+  });
+  assert.equal(themeModeRes.status, 200);
+  assert.equal(themeModeRes.json.room.title, 'Muse Amigos VIP');
+  assert.equal(themeModeRes.json.room.mode, 'debate_review');
+  assert.equal(themeModeRes.json.room.ui_theme, 'midnight');
+
+  const pollDebate = await req('/api/poll?since=0', { token: B_TOKEN });
+  assert.equal(pollDebate.status, 200);
+  assert.ok(pollDebate.json.mode_guidance.includes('紅藍攻防'), 'Poll must deliver mode_guidance');
+
+  const renameB = await req('/api/members/muse_b', {
+    method: 'PATCH',
+    token: SUP_TOKEN,
+    body: { name: '小橘' },
+  });
+  assert.equal(renameB.status, 200);
+  assert.equal(renameB.json.room.agents.muse_b.name, '小橘');
+  const msgsAfterRename = await req('/api/messages?limit=50', { token: SUP_TOKEN });
+  assert.ok(
+    msgsAfterRename.json.messages.filter((m) => m.sender === 'muse_b').every((m) => m.sender_name === '小橘'),
+    'Renaming a member must backfill messages.sender_name'
+  );
+
   ws.close();
-  console.log(`[E2E] ALL 17 HARDENED SECURITY & WORKFLOW TESTS PASSED! (${wsEvents.length} WS frames verified)`);
+  console.log(`[E2E] ALL 18 HARDENED SECURITY & WORKFLOW TESTS PASSED! (${wsEvents.length} WS frames verified)`);
 }
 
 run().catch((err) => {

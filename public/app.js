@@ -48,6 +48,14 @@ const AGENT_STATE_LABELS = {
   working: '執行中',
 };
 
+const MODE_LABELS = {
+  discuss_and_dispatch: '💬 討論＋派單',
+  brainstorm: '💡 腦力激盪',
+  debate_review: '⚔️ 紅藍攻防／審查',
+  standup_sync: '📋 輪流簡報同步',
+  dispatch_only: '🔒 純派單模式',
+};
+
 const state = {
   token: null,
   me: null,
@@ -376,9 +384,90 @@ async function switchTopic(topicId) {
 
 /* ==================== Renderers ==================== */
 
+function applyTheme(theme) {
+  const valid = ['paper', 'midnight', 'sage', 'lavender'];
+  const t = valid.includes(theme) ? theme : 'paper';
+  document.documentElement.dataset.theme = t;
+}
+
+function renderComposerIdentity() {
+  if (!state.room || !state.me) return;
+  const r = state.room;
+  const sup = isSupervisor();
+  const myName = sup ? r.supervisor_name || '監督者' : getAgent(state.me.id)?.name || state.me.name;
+  const myTitle = sup ? r.supervisor_title || '監督者' : getAgent(state.me.id)?.role || state.me.role;
+  const myColor = sup ? 'supervisor' : getAgent(state.me.id)?.color || state.me.color || 'teal';
+
+  const badge = $('composer-as-badge');
+  if (badge) {
+    badge.className = sup ? 'composer-as-badge' : `composer-as-badge tag-${escapeHtml(myColor)}`;
+    badge.innerHTML = sup
+      ? `發言：${escapeHtml(myName)} <span class="msg-title-pill">${escapeHtml(myTitle)}</span>`
+      : `發言：${escapeHtml(myName)}`;
+  }
+
+  const input = $('composer-input');
+  if (input) {
+    const others = getOrderedAgents()
+      .filter((a) => a.enabled && (sup || a.id !== state.me.id))
+      .map((a) => `@${a.name}`);
+    const mentionHint = others.length > 0 ? `，或 ${others.slice(0, 3).join(' / ')} 指定對象` : '';
+    input.placeholder = `以「${myName}」發言${mentionHint}…（Enter 傳送，Shift+Enter 換行）`;
+  }
+
+  if (state.quoteTarget?.sender_id) {
+    const liveQuotedName = getPersonLabel(state.quoteTarget.sender_id);
+    state.quoteTarget.sender_name = liveQuotedName;
+    const qs = $('quote-sender');
+    if (qs) qs.textContent = liveQuotedName;
+  }
+}
+
+async function promptRenameMember(memberId) {
+  if (!isSupervisor()) return;
+  const ag = getAgent(memberId);
+  if (!ag) return;
+  const next = prompt(`修改與會者（${memberId}）顯示名稱：`, ag.name);
+  if (next === null) return;
+  const trimmed = next.trim();
+  if (!trimmed || trimmed === ag.name) return;
+  try {
+    const res = await api(`/api/members/${encodeURIComponent(memberId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name: trimmed }),
+    });
+    if (res.room) state.room = res.room;
+    renderAll(false);
+    showToast(`已將名稱更新為「${trimmed}」`);
+  } catch (err) {
+    showToast(`更名失敗：${err.message}`);
+  }
+}
+
+async function promptRenameRoom() {
+  if (!isSupervisor() || !state.room) return;
+  const next = prompt('修改戰情室名稱：', state.room.title || 'Muse Amigos');
+  if (next === null) return;
+  const trimmed = next.trim();
+  if (!trimmed || trimmed === state.room.title) return;
+  try {
+    const res = await api('/api/room/settings', {
+      method: 'POST',
+      body: JSON.stringify({ title: trimmed }),
+    });
+    if (res.room) state.room = res.room;
+    renderAll(false);
+    showToast(`已更新名稱為「${trimmed}」`);
+  } catch (err) {
+    showToast(`修改失敗：${err.message}`);
+  }
+}
+
 function renderHeader() {
   if (!state.room) return;
   const r = state.room;
+  applyTheme(r.ui_theme);
+
   const currentTopic = (r.topics || []).find((t) => t.id === state.currentTopicId);
   const effectivePhase = currentTopic?.phase || r.phase;
 
@@ -393,8 +482,12 @@ function renderHeader() {
       viewerEl.className = 'viewer-badge';
       viewerEl.innerHTML = `${escapeHtml(r.supervisor_name || '監督者')} <span class="viewer-title-tag">${escapeHtml(r.supervisor_title || '監督者')}</span>`;
     } else {
-      viewerEl.className = `viewer-badge tag-${escapeHtml(state.me.color || 'teal')}`;
-      viewerEl.innerHTML = `${escapeHtml(state.me.name)} <span style="opacity:0.75;font-weight:500;">· ${escapeHtml(state.me.role || '與會者')}</span>`;
+      const liveMe = getAgent(state.me.id);
+      const myName = liveMe?.name || state.me.name;
+      const myRole = liveMe?.role || state.me.role || '與會者';
+      const myColor = liveMe?.color || state.me.color || 'teal';
+      viewerEl.className = `viewer-badge tag-${escapeHtml(myColor)}`;
+      viewerEl.innerHTML = `${escapeHtml(myName)} <span style="opacity:0.75;font-weight:500;">· ${escapeHtml(myRole)}</span>`;
     }
   }
 
@@ -402,15 +495,18 @@ function renderHeader() {
   phaseEl.textContent = PHASE_LABELS[effectivePhase] || effectivePhase;
   phaseEl.className = `phase-badge phase-${effectivePhase}`;
 
-  $('mode-badge').textContent =
-    r.mode === 'dispatch_only' ? '🔒 純派單模式' : '💬 討論＋派單';
+  const modeSelect = $('topbar-mode-select');
+  if (modeSelect) modeSelect.value = r.mode || 'discuss_and_dispatch';
+  const modeBadge = $('mode-badge');
+  if (modeBadge) modeBadge.textContent = MODE_LABELS[r.mode] || MODE_LABELS.discuss_and_dispatch;
 
   $('turn-counter').textContent =
     r.mode === 'dispatch_only'
       ? `今日派單 ${r.daily_dispatches_used ?? 0} / ${r.max_daily_dispatches ?? 20}`
       : `輪次 ${r.ai_turns_used} / ${r.max_ai_turns} · 日派單 ${r.daily_dispatches_used ?? 0}/${r.max_daily_dispatches ?? 20}`;
 
-  // Dynamic Presence Chips for ALL participants
+  // Dynamic Presence Chips for ALL participants (click as Supervisor to quick-rename)
+  const sup = isSupervisor();
   const presenceGroup = $('presence-group');
   presenceGroup.innerHTML = getOrderedAgents()
     .map((ag) => {
@@ -421,16 +517,26 @@ function renderHeader() {
           ? `${AGENT_STATE_LABELS[ag.state] || ag.state}`
           : '離線';
       const hex = COLOR_HEX[ag.color] || '#0F766E';
+      const renameHint = sup ? '&#10;點擊可快速修改顯示名稱' : '';
       return `
-        <div class="presence-chip ${isOnline ? 'is-online' : ''} ${ag.enabled ? '' : 'is-disabled'}"
+        <div class="presence-chip ${isOnline ? 'is-online' : ''} ${ag.enabled ? '' : 'is-disabled'} ${sup ? 'is-renameable' : ''}"
+             data-rename-member="${escapeHtml(ag.id)}"
              style="--agent-accent: ${hex}"
-             title="${escapeHtml(ag.name)}（${escapeHtml(ag.role)}）&#10;最後回報：${escapeHtml(formatAgo(ag.last_seen_at))}">
+             title="${escapeHtml(ag.name)}（${escapeHtml(ag.role)}）&#10;最後回報：${escapeHtml(formatAgo(ag.last_seen_at))}${renameHint}">
           <span class="presence-dot"></span>
           <span class="presence-name">${escapeHtml(ag.name)}</span>
           <span class="presence-state">${escapeHtml(stateLabel)}</span>
         </div>`;
     })
     .join('');
+
+  if (sup) {
+    presenceGroup.querySelectorAll('[data-rename-member]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        promptRenameMember(chip.getAttribute('data-rename-member'));
+      });
+    });
+  }
 
   // Pause/Resume button (Supervisor only)
   const pauseBtn = $('btn-pause-resume');
@@ -442,6 +548,7 @@ function renderHeader() {
     pauseBtn.className = 'btn btn-soft-danger supervisor-only';
   }
   applyRoleVisibility();
+  renderComposerIdentity();
 }
 
 function renderTopicTabs() {
@@ -577,9 +684,11 @@ function autoResizeComposer() {
 }
 
 function setQuote(msg) {
+  const liveName = getPersonLabel(msg.sender);
   state.quoteTarget = {
     id: msg.id,
-    sender_name: msg.sender === 'supervisor' ? state.room?.supervisor_name || msg.sender_name : msg.sender_name,
+    sender_id: msg.sender,
+    sender_name: liveName,
     excerpt: msg.content.length > 100 ? `${msg.content.slice(0, 100)}…` : msg.content,
   };
   $('quote-sender').textContent = state.quoteTarget.sender_name;
@@ -734,10 +843,18 @@ function renderMessages(scrollToBottom = false) {
           : '';
       const meBadge = isMine && !sup ? `<span class="msg-me-pill">我</span>` : '';
 
+      const quotedOrig = m.meta?.reply_to_id
+        ? state.messages.find((x) => x.id === Number(m.meta.reply_to_id))
+        : null;
+      const quotedSenderId = m.meta?.reply_to_sender_id || quotedOrig?.sender || null;
+      const quotedSenderName = quotedSenderId
+        ? getPersonLabel(quotedSenderId)
+        : m.meta?.reply_to_sender || '';
+
       const quoteHtml =
         m.meta?.reply_to_id && m.meta?.reply_to_excerpt
           ? `<div class="msg-quote-ref" data-jump-msg="${Number(m.meta.reply_to_id)}">
-               <span class="msg-quote-sender">回覆 ${escapeHtml(m.meta.reply_to_sender || '')}</span>
+               <span class="msg-quote-sender">回覆 ${escapeHtml(quotedSenderName)}</span>
                <span class="msg-quote-excerpt">${escapeHtml(m.meta.reply_to_excerpt)}</span>
              </div>`
           : '';
@@ -1217,10 +1334,12 @@ function renderMembersTab() {
       const role = card.querySelector(`[data-edit-role="${id}"]`).value.trim();
       const color = card.querySelector(`[data-edit-color="${id}"]`).value;
       try {
-        await api(`/api/members/${id}`, {
+        const res = await api(`/api/members/${id}`, {
           method: 'PATCH',
           body: JSON.stringify({ name, role, color }),
         });
+        if (res.room) state.room = res.room;
+        renderAll(false);
         showToast(`已更新「${name}」資料`);
         await loadSecurityStatus();
       } catch (err) {
@@ -1536,6 +1655,27 @@ function bindEvents() {
   });
 
   // Topbar controls
+  $('btn-rename-room')?.addEventListener('click', promptRenameRoom);
+  $('room-title')?.addEventListener('click', () => {
+    if (isSupervisor()) promptRenameRoom();
+  });
+
+  $('topbar-mode-select')?.addEventListener('change', async (e) => {
+    if (!isSupervisor()) return;
+    const nextMode = e.target.value;
+    try {
+      const res = await api('/api/room/settings', {
+        method: 'POST',
+        body: JSON.stringify({ mode: nextMode }),
+      });
+      if (res.room) state.room = res.room;
+      renderAll(false);
+      showToast(`已切換模式：${MODE_LABELS[nextMode] || nextMode}`);
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
   $('btn-pause-resume').addEventListener('click', () => {
     const currentTopic = (state.room?.topics || []).find((t) => t.id === state.currentTopicId);
     const phase = currentTopic?.phase || state.room?.phase;
@@ -1667,10 +1807,11 @@ function bindEvents() {
   // Tabbed Settings Modal
   $('btn-settings').addEventListener('click', async () => {
     if (!state.room || !isSupervisor()) return;
-    $('set-room-title').value = state.room.title || '';
+    $('set-room-title').value = state.room.title || 'Muse Amigos';
     $('set-sup-name').value = state.room.supervisor_name || '監督者';
     $('set-sup-title').value = state.room.supervisor_title || '監督者';
     $('set-room-mode').value = state.room.mode || 'discuss_and_dispatch';
+    $('set-ui-theme').value = state.room.ui_theme || 'paper';
     $('set-max-turns').value = String(state.room.max_ai_turns || 6);
     $('set-max-pings').value = String(state.room.max_exec_pings ?? 6);
     $('set-daily-limit').value = String(state.room.max_daily_dispatches || 20);
@@ -1694,19 +1835,22 @@ function bindEvents() {
   $('settings-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
-      await api('/api/room/settings', {
+      const res = await api('/api/room/settings', {
         method: 'POST',
         body: JSON.stringify({
           title: $('set-room-title').value.trim(),
           supervisor_name: $('set-sup-name').value.trim(),
           supervisor_title: $('set-sup-title').value.trim(),
           mode: $('set-room-mode').value,
+          ui_theme: $('set-ui-theme').value,
           max_ai_turns: Number($('set-max-turns').value),
           max_exec_pings: Number($('set-max-pings').value),
           max_daily_dispatches: Number($('set-daily-limit').value),
           lease_minutes: Number($('set-lease-min').value),
         }),
       });
+      if (res.room) state.room = res.room;
+      renderAll(false);
       showToast('設定已儲存');
       $('settings-modal').classList.add('hidden');
     } catch (err) {
