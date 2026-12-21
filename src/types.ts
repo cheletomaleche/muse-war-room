@@ -50,8 +50,34 @@ export type AgentColor =
   | 'sky'
   | 'slate';
 
+export type AgentKind = 'builtin' | 'external';
+
+// Permission hierarchy (T-011, narrowed by T-012), four tiers:
+// review/discuss - ordinary member: chat, plus review ONLY when a
+//            supervisor newly assigns them as reviewer; never execute
+// execute  - builtin or supervisor-trusted member: take tasks, review
+// supervisor - appointed by the root supervisor: ONLY create tasks,
+//            confirm tasks, and assign assignee/reviewer. Every other
+//            management power (trust/level changes, wake, pause/resume,
+//            topics, delete, settings) is root-only; audit is public
+//            read-only for every member. Demoting their trust clears
+//            both execute and appointed-supervisor status at once:
+//            one member, one level, no suspended state.
+// root_supervisor - the original supervisor (master token / CF Access):
+//            everything, including appointing/revoking supervisors
+export type PermissionLevel =
+  | 'discuss'
+  | 'review'
+  | 'execute'
+  | 'supervisor'
+  | 'root_supervisor';
+
 export interface AgentPresence {
   id: AgentId;
+  kind: AgentKind;
+  trusted: boolean;
+  appointed_supervisor: boolean;
+  permission_level: PermissionLevel;
   name: string;
   role: string;
   color: AgentColor;
@@ -61,7 +87,6 @@ export interface AgentPresence {
   cursor_msg_id: number;
   handled_turn_seq: number;
   token_source: 'custom' | 'env' | 'none';
-  token_fingerprint: string | null;
   token_updated_at: number | null;
   sort_order: number;
 }
@@ -73,6 +98,8 @@ export interface ViewerIdentity {
   role: string;
   color: AgentColor | 'supervisor';
   is_supervisor: boolean;
+  is_root_supervisor: boolean;
+  permission_level: PermissionLevel;
 }
 
 export interface TopicSummary {
@@ -140,8 +167,19 @@ export interface TaskItem {
   title: string;
   description: string;
   forbidden: string;
+  // Empty string = unassigned, awaiting supervisor disposition
+  // (reassign / freeze / complete) after the assignee was demoted
+  // from trusted to an ordinary discuss-only member (T-010).
   assignee: AgentId;
   reviewer: AgentId | 'supervisor' | null;
+  // True only while the reviewer seat is a system pre-fill on an
+  // unconfirmed draft (a suggestion, not a supervisor decision).
+  // Cleared when a supervisor explicitly sets/confirms the reviewer.
+  reviewer_is_suggestion: boolean;
+  // Parked publicly awaiting a supervisor decision (reassign / freeze /
+  // complete / delete). Set on demotion unassignment and whenever an
+  // invalid reviewer seat is vacated instead of auto-replaced (T-011).
+  awaiting_supervisor_disposition: boolean;
   status: TaskStatus;
   proposed_by: SenderId;
   confirmed_by_supervisor: boolean;
@@ -165,13 +203,11 @@ export interface AuditEvent {
 
 export interface SecurityStatus {
   supervisor_token_configured: boolean;
-  supervisor_token_fingerprint: string | null;
-  supervisor_token_length: number;
   cf_access_enabled: boolean;
   allowed_rooms: string[];
   env_fallbacks: {
-    muse_a: { configured: boolean; fingerprint: string | null };
-    muse_b: { configured: boolean; fingerprint: string | null };
+    muse_a: { configured: boolean };
+    muse_b: { configured: boolean };
   };
   members: Array<{
     id: AgentId;
@@ -179,8 +215,11 @@ export interface SecurityStatus {
     role: string;
     color: AgentColor;
     enabled: boolean;
+    kind: AgentKind;
+    trusted: boolean;
+    appointed_supervisor: boolean;
+    permission_level: PermissionLevel;
     token_source: 'custom' | 'env' | 'none';
-    token_fingerprint: string | null;
     token_updated_at: number | null;
     last_seen_at: number | null;
     state: AgentActivityState;

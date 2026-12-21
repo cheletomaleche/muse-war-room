@@ -213,6 +213,42 @@
     '留空自動生成，或輸入 ≥16 字元自訂密鑰…': 'Leave blank to auto-generate, or enter a ≥16-char custom key…',
     '自訂 Token 至少需要 16 個字元': 'Custom token must be at least 16 characters',
     '加入並核發 Token': 'Add & issue token',
+    '升降級紀錄（Audit）': 'Trust promotion/demotion log (Audit)',
+    '權限紀錄（Audit）': 'Permission log (Audit)',
+    '信任成員升級／降回普通成員的紀錄，最新在前。': 'Trusted-member promotions and demotions back to ordinary member, newest first.',
+    '信任升降級、監督者指派／撤銷、監督者改派與停放紀錄，最新在前。Audit 公開唯讀，所有成員都可看、不可改。權限階層：複核跟討論＜ 執行＜ 指派監督者＜ 原始監督者。指派監督者只能新增／確認任務、指派執行者與複核人。': 'Trust changes, supervisor appointments/revocations, supervisor reassignments and parked cards, newest first. The audit log is public and read-only for every member. Hierarchy: review/discuss < execute < appointed supervisor < root supervisor. Appointed supervisors may only create/confirm tasks and assign assignee/reviewer.',
+    '原始監督者': 'Root supervisor',
+    '指派監督者': 'Appointed supervisor',
+    '成員等級': 'Member levels',
+    '成員等級、權限紀錄與設定': 'Member levels, permission log and settings',
+    '原始監督者＞指派監督者＞執行＞複核跟討論': 'Root > Appointed supervisor > Execute > Review & discuss',
+    '複核跟討論': 'Review & discuss',
+    '等級：': 'Level: ',
+    '降信任清除監督者身分': 'Supervisor cleared on trust demotion',
+    '版本衝突送原始監督者裁決': 'Version conflict sent to root for arbitration',
+    '指派為監督者': 'Appoint as supervisor',
+    '撤銷監督者': 'Revoke supervisor',
+    '普通成員（討論＋複核）': 'Ordinary member (discuss + review)',
+    '外部 · 普通成員': 'External · Ordinary',
+    '待監督者決定': 'Awaiting supervisor decision',
+    '待監督者決定（改派／凍結／完成／刪除）': 'Awaiting supervisor decision (reassign / freeze / complete / delete)',
+    '尚無權限紀錄': 'No permission records yet',
+    '監督者改派': 'Supervisor reassignment',
+    '複核停放待監督者決定': 'Review parked for supervisor',
+    '降級解除歸屬停放': 'Demotion unassignment parked',
+    '權限：': 'Permission: ',
+    '討論': 'Discuss',
+    '執行': 'Execute',
+    '重新整理紀錄': 'Refresh log',
+    '尚無升降級紀錄': 'No promotion/demotion records yet',
+    '升級為信任成員': 'Promoted to trusted member',
+    '降回普通成員': 'Demoted to ordinary member',
+    '降回僅討論': 'Demote to discuss-only',
+    '外部 · 信任成員': 'External · Trusted',
+    '外部 · 僅討論': 'External · Discuss-only',
+    '待改派': 'Awaiting reassignment',
+    '複核：待指派': 'Reviewer: unassigned',
+    '凍結（保持卡關）': 'Freeze (keep blocked)',
     '已加入與會者「': 'Added participant “',
     '」': '”',
     '或在下方新增成員時，會自動彈出專屬綠色密鑰視窗（自動帶入真實 Token）。': 'Or add a member below and a green key window pops up automatically (with the real token filled in).',
@@ -242,7 +278,7 @@
     '載入安全狀態中…': 'Loading security status…',
     '基於零信任原則，你的': 'Zero-trust: your',
     'SUPERVISOR_TOKEN 明文': 'SUPERVISOR_TOKEN in plain text',
-    '絕不會儲存或回傳至前端網頁。下方僅顯示加密狀態與 SHA-256 指紋供核對；如需替換監督者密鑰或管理 Cloudflare API Token，請透過直達按鈕於 Cloudflare 官方頁面操作。': 'is never stored or sent back to the web page. Below shows only encryption status and SHA-256 fingerprints for verification; to replace the supervisor key or manage Cloudflare API tokens, use the direct buttons to Cloudflare’s official pages.',
+    '絕不會儲存或回傳至前端網頁。下方僅顯示是否已設定，不顯示任何密鑰或指紋；如需替換監督者密鑰或管理 Cloudflare API Token，請透過直達按鈕於 Cloudflare 官方頁面操作。': 'is never stored or sent back to the web page. Below shows only whether each secret is configured, never any key or fingerprint; to replace the supervisor key or manage Cloudflare API tokens, use the direct buttons to Cloudflare’s official pages.',
     'Cloudflare 主控台與安全置換': 'Cloudflare console & security rotation',
     '開啟 Cloudflare Workers 設定 ↗': 'Open Cloudflare Workers settings ↗',
     '管理 Cloudflare API Tokens ↗': 'Manage Cloudflare API Tokens ↗',
@@ -301,7 +337,19 @@
     '套用置換': 'Apply replacement',
     '已設定（若成員頁未自訂置換則生效）': 'Configured (active unless replaced on the members page)',
     '未設定': 'Not configured',
-    '已設定': 'Configured'
+    '已設定': 'Configured',
+    '喚醒全員': 'Wake all',
+    '喚醒': 'Wake',
+    '按下後最多等 hook 下一輪 poll（20 秒），狀態會依序顯示 hook 已醒／已讀／已回覆。': 'After pressing, wait for the next hook poll (up to 20s); status shows hook awake / read / replied in order.',
+    '操作者': 'Actor',
+    '已確認並鎖定': ' confirmed and locked ',
+    '項分工範圍': ' task scopes',
+    '分工範圍': ' scope',
+    '租約': 'lease',
+    '分鐘': 'min',
+    '正式進入平行執行': 'now executing in parallel',
+    '待指派（停放）': 'unassigned (parked)',
+    '複核': 'Reviewer'
   };
   var KEYS = Object.keys(DICT).sort(function (a, b) { return b.length - a.length; });
   var SKIP = '.msg-body,.msg-quote-excerpt,.msg-sender,.task-title-text,[data-no-i18n],script,style';
@@ -310,7 +358,7 @@
     if (!s || !/[\u4e00-\u9fff]/.test(s)) return s;
     var trimmed = s.trim();
     if (DICT[trimmed]) return s.replace(trimmed, DICT[trimmed]);
-    var out = s.replace(/等待 (.+?) 發言中…/g,'Waiting for $1 to speak…').replace(/ 與 /g,' and ').replace(/以「(.+?)」發言，或 (.+?) 指定對象[^（]*（Enter 傳送，Shift\+Enter 換行）/g,'Speak as "$1", or mention $2… (Enter to send, Shift+Enter for newline)').replace(/給 (.+?)（scope/g,'to $1 (scope').replace(/(\d+)\s*m 前/g,'$1m ago').replace(/(\d+)\s*h 前/g,'$1h ago').replace(/(\d+)\s*天前/g,'$1d ago');
+    var out = s.replace(/等待 (.+?) 發言中…/g,'Waiting for $1 to speak…').replace(/ 與 /g,' and ').replace(/以「(.+?)」發言，或 (.+?) 指定對象[^（]*（Enter 傳送，Shift\+Enter 換行）/g,'Speak as "$1", or mention $2… (Enter to send, Shift+Enter for newline)').replace(/給 (.+?)（scope/g,'to $1 (scope').replace(/(\d+)\s*m 前/g,'$1m ago').replace(/(\d+)\s*h 前/g,'$1h ago').replace(/(\d+)\s*天前/g,'$1d ago').replace(/(.+?) 已提交分工草案，等待監督者確認開工。/g,'$1 submitted a task draft, waiting for the supervisor to confirm.').replace(/(\d+) 項/g,'$1 tasks').replace(/任務 (T-\d+)「(.+?)」已送交 (.+?) 交叉複核。/g,'Task $1 "$2" sent to $3 for cross-review.');
     for (var i = 0; i < KEYS.length; i++) {
       var k = KEYS[i];
       if (k.length >= 2 && out.indexOf(k) !== -1) out = out.split(k).join(DICT[k]);

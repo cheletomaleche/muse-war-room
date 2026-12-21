@@ -179,6 +179,77 @@ function isSupervisor() {
   return Boolean(state.me?.is_supervisor);
 }
 
+function isRootSupervisor() {
+  return Boolean(state.me?.is_root_supervisor);
+}
+
+const PERMISSION_LABELS = {
+  discuss: '複核跟討論',
+  review: '複核跟討論',
+  execute: '執行',
+  supervisor: '指派監督者',
+  root_supervisor: '原始監督者',
+};
+
+
+// Level icons (supervisor pick, B mix): root = golden crown,
+// appointed supervisor = scepter, execute = lightning, review = eye.
+// Inline SVG so they render identically in zh/en; title/aria-label
+// carry the level name (i18n translates the attributes).
+const LEVEL_ICON_SVGS = {
+  root_supervisor: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.5 4.6 7.5 9.6 11.4 12 4.8l2.4 6.6 5-3.9 1.6 10Z" fill="#f7b500" stroke="#b97e00" stroke-width="1.2" stroke-linejoin="round"/><rect x="3" y="17.8" width="18" height="2.7" rx="1.2" fill="#e09a00" stroke="#b97e00" stroke-width="0.8"/><circle cx="4.6" cy="6.2" r="1.7" fill="#e11d48" stroke="#9f1239" stroke-width="0.7"/><circle cx="12" cy="3.6" r="1.9" fill="#facc15" stroke="#b97e00" stroke-width="0.8"/><circle cx="19.4" cy="6.2" r="1.7" fill="#2563eb" stroke="#1e40af" stroke-width="0.7"/><circle cx="12" cy="13.8" r="1.9" fill="#e11d48" stroke="#9f1239" stroke-width="0.7"/><circle cx="7.2" cy="14.6" r="1.1" fill="#0ea5e9"/><circle cx="16.8" cy="14.6" r="1.1" fill="#22c55e"/></svg>`,
+  supervisor: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1.6l1.1 2.2-1.1 1.1L10.9 3.8Z" fill="#facc15" stroke="#b97e00" stroke-width="0.7" stroke-linejoin="round"/><circle cx="12" cy="8" r="3.9" fill="#7c3aed" stroke="#b97e00" stroke-width="1.6"/><circle cx="10.6" cy="6.6" r="1.3" fill="#c4b5fd"/><path d="M7.2 5C5.8 7 5.6 9.6 6.8 11.8M16.8 5c1.4 2 1.6 4.6.4 6.8" fill="none" stroke="#d99a00" stroke-width="1.8" stroke-linecap="round"/><rect x="8.2" y="11.8" width="7.6" height="2.1" rx="1" fill="#f7b500" stroke="#b97e00" stroke-width="0.8"/><rect x="10.7" y="13.9" width="2.6" height="5.9" rx="1.1" fill="#e8a400" stroke="#b97e00" stroke-width="0.7"/><circle cx="12" cy="21.4" r="1.9" fill="#f7b500" stroke="#b97e00" stroke-width="0.8"/></svg>`,
+  execute: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.2 1.8 4.8 13.6h5.6L8.6 22.2l8.8-12h-5.8Z" fill="#f59e0b" stroke="#b45309" stroke-width="1.2" stroke-linejoin="round"/></svg>`,
+  review: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12C5 6.4 8.6 4.2 12 4.2S19 6.4 22 12c-3 5.6-6.6 7.8-10 7.8S5 17.6 2 12Z" fill="#dbeafe" stroke="#2563eb" stroke-width="1.4" stroke-linejoin="round"/><circle cx="12" cy="12" r="3.7" fill="#2563eb"/><circle cx="12" cy="12" r="1.8" fill="#172554"/><circle cx="13.3" cy="10.7" r="0.8" fill="#ffffff"/></svg>`,
+};
+LEVEL_ICON_SVGS.discuss = LEVEL_ICON_SVGS.review;
+
+function levelIcon(level, size = 16) {
+  const svg = LEVEL_ICON_SVGS[level];
+  if (!svg) return '';
+  const label = PERMISSION_LABELS[level] || level;
+  return `<span class="level-icon" style="width:${size}px;height:${size}px" role="img" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">${svg}</span>`;
+}
+
+function memberLevelLabel(m) {
+  return PERMISSION_LABELS[m.permission_level] || m.permission_level || '';
+}
+
+// Right-column member level list (T-012 f): exactly four tiers, one
+// level per member (root > appointed supervisor > execute > review).
+function renderMemberLevels() {
+  const wrap = $('member-levels-list');
+  if (!wrap || !state.room) return;
+  const tierRank = { root_supervisor: 0, supervisor: 1, execute: 2, review: 3, discuss: 3 };
+  const rows = [
+    {
+      id: 'supervisor',
+      name: state.room.supervisor_name || '監督者',
+      permission_level: 'root_supervisor',
+      enabled: true,
+    },
+    ...getOrderedAgents(),
+  ].sort(
+    (a, b) =>
+      (tierRank[a.permission_level] ?? 9) - (tierRank[b.permission_level] ?? 9) ||
+      String(a.name).localeCompare(String(b.name))
+  );
+  const legend = $('member-level-legend');
+  if (legend) {
+    legend.innerHTML = ['root_supervisor', 'supervisor', 'execute', 'review']
+      .map((lv) => levelIcon(lv, 15))
+      .join('<span class="level-legend-sep">›</span>');
+  }
+  wrap.innerHTML = rows
+    .map(
+      (m) => `<div class="member-level-row">
+        <span class="member-level-name">${levelIcon(m.permission_level, 17)}${escapeHtml(m.name)}${m.enabled === false ? '（已停用）' : ''}</span>
+        <span class="assignee-tag ${m.permission_level === 'root_supervisor' || m.permission_level === 'supervisor' ? 'tag-supervisor' : ''}">${escapeHtml(memberLevelLabel(m))}</span>
+      </div>`
+    )
+    .join('');
+}
+
 function getOrderedAgents() {
   if (!state.room) return [];
   const order = state.room.agent_order || Object.keys(state.room.agents || {});
@@ -190,6 +261,7 @@ function getAgent(id) {
 }
 
 function getPersonLabel(id) {
+  if (!id) return '待改派';
   if (id === 'supervisor') return state.room?.supervisor_name || '監督者';
   const ag = getAgent(id);
   return ag ? ag.name : id;
@@ -223,6 +295,9 @@ function applyRoleVisibility() {
   const sup = isSupervisor();
   document.querySelectorAll('.supervisor-only').forEach((el) => {
     el.classList.toggle('hidden', !sup);
+  });
+  document.querySelectorAll('.root-only').forEach((el) => {
+    el.classList.toggle('hidden', !isRootSupervisor());
   });
   document.querySelectorAll('.participant-only').forEach((el) => {
     el.classList.toggle('hidden', sup);
@@ -293,7 +368,7 @@ async function connectWebSocket() {
         renderAll(true);
       } else if (frame.type === 'room_state') {
         state.room = frame.payload;
-        if (state.me && state.me.is_supervisor) {
+        if (state.me && state.me.is_root_supervisor) {
           state.me.name = state.room.supervisor_name || state.me.name;
           state.me.title = state.room.supervisor_title || state.me.title;
         } else if (state.me && state.room.agents?.[state.me.id]) {
@@ -301,13 +376,18 @@ async function connectWebSocket() {
           state.me.name = ag.name;
           state.me.role = ag.role;
           state.me.color = ag.color;
+          state.me.is_supervisor = Boolean(ag.appointed_supervisor && ag.enabled);
+          state.me.permission_level = ag.permission_level;
+          applyRoleVisibility();
         }
         renderHeader();
         renderTopicTabs();
+        renderWakeBar();
         renderQuickChips();
         renderBanner();
         renderFloorBar();
         renderMessages(false);
+        renderMemberLevels();
         if (!$('settings-modal').classList.contains('hidden')) {
           loadSecurityStatus();
         }
@@ -407,15 +487,19 @@ function applyTheme(theme) {
 function renderComposerIdentity() {
   if (!state.room || !state.me) return;
   const r = state.room;
-  const sup = isSupervisor();
+  const sup = isRootSupervisor();
   const myName = sup ? r.supervisor_name || '監督者' : getAgent(state.me.id)?.name || state.me.name;
-  const myTitle = sup ? r.supervisor_title || '監督者' : getAgent(state.me.id)?.role || state.me.role;
+  const myTitle = sup
+    ? r.supervisor_title || '監督者'
+    : isSupervisor()
+      ? '指派監督者'
+      : getAgent(state.me.id)?.role || state.me.role;
   const myColor = sup ? 'supervisor' : getAgent(state.me.id)?.color || state.me.color || 'teal';
 
   const badge = $('composer-as-badge');
   if (badge) {
     badge.className = sup ? 'composer-as-badge' : `composer-as-badge tag-${escapeHtml(myColor)}`;
-    badge.innerHTML = sup
+    badge.innerHTML = sup || isSupervisor()
       ? `發言：${escapeHtml(myName)} <span class="msg-title-pill">${escapeHtml(myTitle)}</span>`
       : `發言：${escapeHtml(myName)}`;
   }
@@ -438,7 +522,7 @@ function renderComposerIdentity() {
 }
 
 async function promptRenameMember(memberId) {
-  if (!isSupervisor()) return;
+  if (!isRootSupervisor()) return;
   const ag = getAgent(memberId);
   if (!ag) return;
   const next = prompt(`修改與會者（${memberId}）顯示名稱：`, ag.name);
@@ -459,7 +543,7 @@ async function promptRenameMember(memberId) {
 }
 
 async function promptRenameRoom() {
-  if (!isSupervisor() || !state.room) return;
+  if (!isRootSupervisor() || !state.room) return;
   const next = prompt('修改戰情室名稱：', state.room.title || 'Muse Amigos');
   if (next === null) return;
   const trimmed = next.trim();
@@ -492,9 +576,13 @@ function renderHeader() {
   const viewerEl = $('viewer-badge');
   if (state.me) {
     viewerEl.classList.remove('hidden');
-    if (state.me.is_supervisor) {
+    if (state.me.is_root_supervisor) {
       viewerEl.className = 'viewer-badge';
-      viewerEl.innerHTML = `${escapeHtml(r.supervisor_name || '監督者')} <span class="viewer-title-tag">${escapeHtml(r.supervisor_title || '監督者')}</span>`;
+      viewerEl.innerHTML = `${escapeHtml(r.supervisor_name || '監督者')} <span class="viewer-title-tag">原始監督者</span>`;
+    } else if (state.me.is_supervisor) {
+      const liveMe = getAgent(state.me.id);
+      viewerEl.className = 'viewer-badge';
+      viewerEl.innerHTML = `${escapeHtml(liveMe?.name || state.me.name)} <span class="viewer-title-tag">指派監督者</span>`;
     } else {
       const liveMe = getAgent(state.me.id);
       const myName = liveMe?.name || state.me.name;
@@ -520,7 +608,7 @@ function renderHeader() {
       : `輪次 ${r.ai_turns_used} / ${r.max_ai_turns} · 日派單 ${r.daily_dispatches_used ?? 0}/${r.max_daily_dispatches ?? 20}`;
 
   // Dynamic Presence Chips for ALL participants (click as Supervisor to quick-rename)
-  const sup = isSupervisor();
+  const sup = isRootSupervisor();
   const presenceGroup = $('presence-group');
   presenceGroup.innerHTML = getOrderedAgents()
     .map((ag) => {
@@ -556,10 +644,10 @@ function renderHeader() {
   const pauseBtn = $('btn-pause-resume');
   if (effectivePhase === 'PAUSED') {
     pauseBtn.textContent = '▶ 恢復運作';
-    pauseBtn.className = 'btn btn-resume supervisor-only';
+    pauseBtn.className = 'btn btn-resume root-only';
   } else {
     pauseBtn.textContent = '⏸ 暫停';
-    pauseBtn.className = 'btn btn-soft-danger supervisor-only';
+    pauseBtn.className = 'btn btn-soft-danger root-only';
   }
   applyRoleVisibility();
   renderComposerIdentity();
@@ -570,7 +658,7 @@ function renderTopicTabs() {
   const container = $('topic-tabs');
   const topics = state.room.topics || [];
   const sup = isSupervisor();
-  const canDelete = sup && topics.length > 1;
+  const canDelete = isRootSupervisor() && topics.length > 1;
 
   container.innerHTML = topics
     .map((t) => {
@@ -642,7 +730,7 @@ function effectiveWakeStatus(w) {
 function renderWakeBar() {
   const bar = $('wake-bar');
   if (!bar || !state.room) return;
-  if (!isSupervisor()) {
+  if (!isRootSupervisor()) {
     bar.classList.add('hidden');
     return;
   }
@@ -729,6 +817,8 @@ function renderQuickChips() {
     chips.push(
       `<button type="button" class="chip" data-insert="請先收斂並提出具體分工草案（含負責人和交付物），等我確認後再執行。">請提分工草案</button>`
     );
+  }
+  if (isRootSupervisor()) {
     chips.push(`<button type="button" class="chip" id="chip-extend">+4 討論輪次</button>`);
   }
 
@@ -836,7 +926,7 @@ function renderBanner() {
     banner.classList.add('is-paused');
     $('banner-title').textContent = '本議題已緊急暫停';
     $('banner-desc').textContent = '所有與會代理均處於靜止待命狀態。';
-    if (isSupervisor()) {
+    if (isRootSupervisor()) {
       const btn = document.createElement('button');
       btn.className = 'btn btn-resume btn-sm';
       btn.textContent = '▶ 恢復運作';
@@ -863,6 +953,7 @@ function renderBanner() {
       actions.appendChild(confirmBtn);
     }
 
+    if (!isRootSupervisor()) return;
     const moreBtn = document.createElement('button');
     moreBtn.className = 'btn btn-soft btn-sm';
     moreBtn.textContent = '+4 輪次繼續討論';
@@ -970,6 +1061,7 @@ function renderMessages(scrollToBottom = false) {
       return `
         <article id="msg-${m.id}" class="msg-row ${alignClass}">
           <div class="msg-header">
+            ${levelIcon(m.sender === 'supervisor' ? 'root_supervisor' : getAgent(m.sender)?.permission_level, 15)}
             <span class="msg-sender">${escapeHtml(displayName)}</span>
             ${titleBadge}
             ${meBadge}
@@ -1041,6 +1133,12 @@ function renderCompactTaskRow(t) {
   const assigneeColor = getPersonColor(t.assignee);
   const statusLabel = TASK_STATUS_LABELS[t.status] || t.status;
   const mineTag = isMine ? '<span class="assignee-tag tag-supervisor">我的任務</span>' : '';
+  const awaitingTag = t.awaiting_supervisor_disposition
+    ? '<span class="assignee-tag tag-rose">待監督者決定</span>'
+    : '';
+  const reviewerTag = `<span class="assignee-tag tag-slate">複核：${escapeHtml(
+    t.reviewer ? getPersonLabel(t.reviewer) : '待指派'
+  )}${t.reviewer_is_suggestion ? '（系統建議）' : ''}</span>`;
 
   return `
     <button type="button" class="task-row ${isMine ? 'is-mine' : ''}" data-open-task="${escapeHtml(t.id)}">
@@ -1050,7 +1148,7 @@ function renderCompactTaskRow(t) {
         <span class="task-row-sub">
           <span class="mono-text">${escapeHtml(t.id)}</span>
           <span class="assignee-tag tag-${escapeHtml(assigneeColor)}">${escapeHtml(assigneeName)}</span>
-          ${mineTag}
+          ${reviewerTag}${mineTag}${awaitingTag}
         </span>
       </span>
       <span class="task-row-status">${escapeHtml(statusLabel)}</span>
@@ -1116,11 +1214,12 @@ function openTaskDetail(taskId) {
 
   const assigneeColor = getPersonColor(t.assignee);
   const reviewerHtml = t.reviewer
-    ? `<span class="assignee-tag tag-${escapeHtml(getPersonColor(t.reviewer))}">複核：${escapeHtml(getPersonLabel(t.reviewer))}</span>`
-    : '';
+    ? `<span class="assignee-tag tag-${escapeHtml(getPersonColor(t.reviewer))}">複核：${escapeHtml(getPersonLabel(t.reviewer))}${t.reviewer_is_suggestion ? '（系統建議，確認才算監督者決定）' : ''}</span>`
+    : '<span class="assignee-tag tag-slate">複核：待指派</span>';
   $('td-people').innerHTML = `
     <span class="assignee-tag tag-${escapeHtml(assigneeColor)}">負責：${escapeHtml(getPersonLabel(t.assignee))}</span>
     ${reviewerHtml}
+    ${t.awaiting_supervisor_disposition ? '<span class="assignee-tag tag-rose">待監督者決定（改派／凍結／完成／刪除）</span>' : ''}
     <span class="mono-pill-soft">提案：${escapeHtml(getPersonLabel(t.proposed_by))}</span>
   `;
 
@@ -1153,6 +1252,8 @@ function openTaskDetail(taskId) {
   const sup = isSupervisor();
   const myId = state.me?.id;
   const isAssignee = !sup && t.confirmed_by_supervisor && t.assignee === myId;
+  const meAgent = getOrderedAgents().find((a) => a.id === myId);
+  // Ordinary members keep the reviewer role for supervisor-assigned cards.
   const isReviewer = !sup && t.confirmed_by_supervisor && t.reviewer === myId;
 
   const progEditor = $('td-progress-editor');
@@ -1177,10 +1278,17 @@ function openTaskDetail(taskId) {
   };
 
   if (sup) {
-    addAction('刪除', 'btn-soft-danger', async () => {
-      if (!confirm(`確定刪除任務 ${t.id}「${t.title}」？`)) return;
+    if (isRootSupervisor()) addAction('刪除', 'btn-soft-danger', async () => {
+      const reason = prompt(
+        `刪除任務 ${t.id}「${t.title}」需要理由（會連同刪除前進度快照留在 audit）：`
+      );
+      if (!reason || !reason.trim()) return;
+      if (!confirm(`確定刪除任務 ${t.id}「${t.title}」？理由：${reason.trim()}`)) return;
       try {
-        await api(`/api/tasks/${t.id}`, { method: 'DELETE' });
+        await api(`/api/tasks/${t.id}`, {
+          method: 'DELETE',
+          body: JSON.stringify({ reason: reason.trim() }),
+        });
         closeTaskDetail();
         showToast('已刪除任務');
       } catch (err) {
@@ -1191,6 +1299,12 @@ function openTaskDetail(taskId) {
       closeTaskDetail();
       openTaskEditor(t);
     });
+    if (t.status === 'blocked') {
+      addAction('凍結（保持卡關）', 'btn-soft', () => {
+        closeTaskDetail();
+        showToast(`任務 ${t.id} 已凍結，保持卡關等待之後處置`);
+      });
+    }
     if (t.status === 'proposed') {
       addAction('✓ 確認此項派單', 'btn-confirm', async () => {
         try {
@@ -1217,7 +1331,7 @@ function openTaskDetail(taskId) {
           showToast(err.message);
         }
       });
-    } else if (t.status !== 'done') {
+    } else if (t.status !== 'done' && (isRootSupervisor() || isReviewer)) {
       addAction('✓ 驗收完成', 'btn-confirm', async () => {
         try {
           await api(`/api/tasks/${t.id}`, {
@@ -1249,7 +1363,7 @@ function openTaskDetail(taskId) {
       if (t.status === 'assigned' || t.status === 'blocked') {
         addAction('開始執行', 'btn-primary', () => patchMyTask('in_progress', '已更新為執行中'));
       }
-      if (t.reviewer && t.reviewer !== myId) {
+      if (t.reviewer !== myId) {
         addAction('送交複核', 'btn-confirm', () => patchMyTask('review', '已送交複核'));
       } else {
         addAction('標記完成', 'btn-confirm', () => patchMyTask('done', '已標記完成'));
@@ -1270,7 +1384,11 @@ function closeTaskDetail() {
 }
 
 function populateTaskMemberSelects(selectedAssignee, selectedReviewer) {
-  const agents = getOrderedAgents().filter((a) => a.enabled);
+  // Assignee: execute-level only (builtin or trusted). Reviewer: any
+  // enabled member — an ordinary member may review when a supervisor
+  // newly assigns them (T-011 reviewer role).
+  const agents = getOrderedAgents().filter((a) => a.enabled && (a.kind === 'builtin' || a.trusted));
+  const reviewerAgents = getOrderedAgents().filter((a) => a.enabled);
   const aSel = $('task-assignee-select');
   const rSel = $('task-reviewer-select');
 
@@ -1279,25 +1397,29 @@ function populateTaskMemberSelects(selectedAssignee, selectedReviewer) {
     .join('');
 
   rSel.innerHTML =
-    agents
-      .map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`)
+    reviewerAgents
+      .map(
+        (a) =>
+          `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}${a.kind !== 'builtin' && !a.trusted ? '（普通成員・複核）' : ''}</option>`
+      )
       .join('') +
-    `<option value="supervisor">${escapeHtml(state.room?.supervisor_name || '監督者')}（管理員）</option>`;
+    `<option value="supervisor">${escapeHtml(state.room?.supervisor_name || '監督者')}（原始監督者）</option>`;
 
   if (selectedAssignee && agents.some((a) => a.id === selectedAssignee)) {
     aSel.value = selectedAssignee;
   }
-  if (selectedReviewer) {
+  if (selectedReviewer && selectedReviewer !== aSel.value) {
     rSel.value = selectedReviewer;
-  } else if (agents.length >= 2) {
-    rSel.value = agents[1].id;
   } else {
-    rSel.value = 'supervisor';
+    // Default reviewer must never be the assignee (self-review hard block).
+    const fallback = agents.find((a) => a.id !== aSel.value);
+    rSel.value = fallback ? fallback.id : 'supervisor';
   }
 }
 
 function openTaskEditor(task = null) {
   $('task-edit-id').value = task ? task.id : '';
+  state.taskEditUpdatedAt = task ? task.updated_at : null;
   $('task-editor-heading').textContent = task ? `編輯任務 ${task.id}` : '新增分工任務';
   $('task-title-input').value = task ? task.title : '';
   $('task-desc-input').value = task ? task.description : '';
@@ -1448,14 +1570,82 @@ function closeRevealedTokenModal() {
 }
 
 async function loadSecurityStatus() {
-  if (!isSupervisor()) return;
+  // T-012 simplified: audit is public read-only for every member;
+  // member administration stays root-only, everyone else read-only.
+  if (!isRootSupervisor()) {
+    renderMembersTab();
+    const wrap = $('member-audit-list');
+    if (wrap && !wrap.innerHTML) loadMemberAudit();
+    return;
+  }
   try {
     const res = await api('/api/security-status');
     state.security = res.security;
     renderMembersTab();
     renderCloudflareTab();
+    loadMemberAudit();
   } catch (err) {
     showToast(`無法讀取密鑰狀態：${err.message}`);
+  }
+}
+
+let memberAuditLoading = false;
+async function loadMemberAudit() {
+  const wrap = $('member-audit-list');
+  if (!wrap || memberAuditLoading) return;
+  memberAuditLoading = true;
+  try {
+    const res = await api('/api/audit?limit=200');
+    const AUDIT_LABELS = {
+      member_promoted_trusted: '升級為信任成員',
+      member_demoted_discuss_only: '降回普通成員',
+      member_supervisor_cleared_on_demotion: '降信任清除監督者身分',
+      task_version_conflict_root_arbitration: '版本衝突送原始監督者裁決',
+      task_deleted: '刪除任務（tombstone）',
+      member_appointed_supervisor: '指派為監督者',
+      member_revoked_supervisor: '撤銷監督者',
+      task_reassigned_by_supervisor: '監督者改派',
+      reviewer_parked_awaiting_supervisor: '複核停放待監督者決定',
+      task_unassigned_on_demotion: '降級解除歸屬停放',
+    };
+    const events = (res.events || []).filter((e) => AUDIT_LABELS[e.action]);
+    if (events.length === 0) {
+      wrap.innerHTML = '<div class="task-empty-hint">尚無權限紀錄</div>';
+      return;
+    }
+    wrap.innerHTML = events
+      .map((e) => {
+        const memberId = e.detail?.member_id || '';
+        const affected = e.detail?.affected_task_ids || [];
+        const when = new Date(e.created_at).toLocaleString();
+        const detailBits = [
+          e.task_id ? `任務 ${e.task_id}` : '',
+          e.detail?.previous_assignee !== undefined
+            ? `負責人 ${e.detail.previous_assignee || '（待改派）'} → ${e.detail.new_assignee || '（待改派）'}`
+            : '',
+          e.detail?.previous_reviewer !== undefined
+            ? `複核人 ${e.detail.previous_reviewer || '（待指派）'} → ${e.detail.new_reviewer || '（待指派）'}`
+            : '',
+          `操作者 ${getPersonLabel(e.actor)}`,
+        ].filter(Boolean).join(' · ');
+        return `
+        <div class="member-card">
+          <div class="member-card-head">
+            <div class="member-id-group">
+              <span class="assignee-tag tag-emerald">${escapeHtml(AUDIT_LABELS[e.action])}</span>
+              ${memberId ? `<strong>${escapeHtml(getPersonLabel(memberId))}</strong><span class="mono-pill-soft">${escapeHtml(memberId)}</span>` : ''}
+            </div>
+            <span class="sec-row-sub">${escapeHtml(when)}</span>
+          </div>
+          <div class="sec-row-sub">${escapeHtml(detailBits)}</div>
+          ${affected.length ? `<div class="sec-row-sub">解除歸屬的任務卡：${escapeHtml(affected.join('、'))}（等待改派／凍結／完成／刪除）</div>` : ''}
+        </div>`;
+      })
+      .join('');
+  } catch (err) {
+    wrap.innerHTML = `<div class="task-empty-hint">無法讀取升降級紀錄：${escapeHtml(err.message)}</div>`;
+  } finally {
+    memberAuditLoading = false;
   }
 }
 
@@ -1472,7 +1662,6 @@ function renderMembersTab() {
           : m.token_source === 'env'
             ? 'Cloudflare Secret'
             : '尚未設定';
-      const fp = m.token_fingerprint || '無指紋';
       const hasEnvFallback = Boolean(envFallbacks[m.id]?.configured);
       const colorOpts = COLOR_OPTIONS.map(
         (c) =>
@@ -1487,18 +1676,23 @@ function renderMembersTab() {
               <strong class="mono-text">${escapeHtml(m.id)}</strong>
               <span class="assignee-tag tag-${escapeHtml(m.color)}">${escapeHtml(m.name)}</span>
               <span class="mono-pill-soft">${m.enabled ? '啟用中' : '已停用'}</span>
+              <span class="mono-pill-soft">${m.kind === 'builtin' ? '內建' : m.trusted ? '外部 · 信任成員' : '外部 · 普通成員'}</span>
+              <span class="mono-pill-soft level-pill">${levelIcon(m.permission_level, 15)}等級：${escapeHtml(memberLevelLabel(m))}</span>
+              ${m.appointed_supervisor ? `<span class="assignee-tag tag-supervisor level-pill">${levelIcon('supervisor', 14)}指派監督者</span>` : ''}
             </div>
             <div class="control-group">
-              <button type="button" class="btn btn-soft btn-xs" data-toggle-member="${escapeHtml(m.id)}" data-next-enabled="${m.enabled ? '0' : '1'}">
+              ${isRootSupervisor() ? `<button type="button" class="btn btn-soft btn-xs" data-toggle-member="${escapeHtml(m.id)}" data-next-enabled="${m.enabled ? '0' : '1'}">
                 ${m.enabled ? '停用' : '啟用'}
-              </button>
-              <button type="button" class="btn btn-soft-danger btn-xs" data-delete-member="${escapeHtml(m.id)}">
+              </button>` : ''}
+              ${m.kind !== 'builtin' && isRootSupervisor() ? `<button type="button" class="btn btn-soft btn-xs" data-toggle-trust="${escapeHtml(m.id)}" data-next-trusted="${m.trusted ? '0' : '1'}">${m.trusted ? '降回普通成員' : '升級為信任成員'}</button>` : ''}
+              ${isRootSupervisor() ? `<button type="button" class="btn btn-soft btn-xs" data-toggle-supervisor="${escapeHtml(m.id)}" data-next-appointed="${m.appointed_supervisor ? '0' : '1'}">${m.appointed_supervisor ? '撤銷監督者' : '指派為監督者'}</button>` : ''}
+              ${isRootSupervisor() ? `<button type="button" class="btn btn-soft-danger btn-xs" data-delete-member="${escapeHtml(m.id)}">
                 移除
-              </button>
+              </button>` : ''}
             </div>
           </div>
 
-          <div class="settings-split">
+          ${isRootSupervisor() ? `<div class="settings-split">
             <input type="text" class="text-input" data-edit-name="${escapeHtml(m.id)}" value="${escapeHtml(m.name)}" placeholder="名稱" />
             <input type="text" class="text-input" data-edit-role="${escapeHtml(m.id)}" value="${escapeHtml(m.role)}" placeholder="角色定位" />
           </div>
@@ -1508,12 +1702,11 @@ function renderMembersTab() {
             <button type="button" class="btn btn-soft btn-sm" data-save-member="${escapeHtml(m.id)}">
               儲存名稱與配色
             </button>
-          </div>
+          </div>` : ''}
 
-          <div class="member-token-bar">
+          ${isRootSupervisor() ? `<div class="member-token-bar">
             <div class="member-token-info">
               <span class="mono-pill-soft">${escapeHtml(sourceLabel)}</span>
-              <code class="mono-text">${escapeHtml(fp)}</code>
               <span class="sec-row-sub">最後上線：${escapeHtml(formatAgo(m.last_seen_at))}</span>
             </div>
             <div class="control-group">
@@ -1539,7 +1732,7 @@ function renderMembersTab() {
             <button type="button" class="btn btn-primary btn-sm" data-apply-custom="${escapeHtml(m.id)}">
               套用置換
             </button>
-          </div>
+          </div>` : ''}
         </div>`;
     })
     .join('');
@@ -1576,6 +1769,63 @@ function renderMembersTab() {
           body: JSON.stringify({ enabled }),
         });
         showToast(enabled ? `已啟用 ${id}` : `已停用 ${id}（其 Token 立即失效）`);
+        await loadSecurityStatus();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  });
+
+  wrap.querySelectorAll('[data-toggle-trust]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-toggle-trust');
+      const trusted = btn.getAttribute('data-next-trusted') === '1';
+      const member = members.find((x) => x.id === id);
+      const label = member?.name || id;
+      const warning = trusted
+        ? `確定把外部成員「${label}」升級為信任成員？升級後他與內建執行者同等權限：可以接任務、修改任務卡、當複核人，包含複核內建成員負責的任務（退回修改／複核通過）；但任何人都不能複核自己負責的卡。身分仍標示外部，之後可隨時降回普通成員。`
+        : `確定把「${label}」降回普通成員？降級後他只保留複核角色：不能再接執行任務，未決任務不回到他手上，已指派給他的複核也會解除並公開停放，等你決定；之後你可再新指派他複核。他仍可被喚醒參與討論。系統會通知你下一步選項：改派／凍結／完成／刪除。${member?.appointed_supervisor ? '\n\n⚠️ 注意：他是指派監督者，降信任會直接清除其執行與監督者身分，退回複核跟討論層；之後須由原始監督者重新指派。' : ''}`;
+      if (!confirm(warning)) return;
+      try {
+        const res = await api(`/api/members/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ trusted }),
+        });
+        showToast(trusted ? `已升級「${label}」為信任成員` : `已把「${label}」降回普通成員`);
+        const affected = res.demotion?.affected_tasks || [];
+        if (!trusted && res.demotion?.supervisor_warning) {
+          alert(`⚠️ ${res.demotion.supervisor_warning}`);
+        }
+        if (!trusted && affected.length > 0) {
+          alert(
+            `「${label}」已降回普通成員，以下 ${affected.length} 張卡已解除歸屬並轉為卡關：\n` +
+              affected.map((a) => `・${a.id}「${a.title}」`).join('\n') +
+              `\n\n下一步選項：1) 改派（任務卡「編輯／改派」後重新確認派單）2) 凍結（保持卡關）3) 完成（任務卡「驗收完成」）4) 刪除（任務卡「刪除」）。系統也已在房裡留言通知。`
+          );
+        }
+        await loadSecurityStatus();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  });
+
+  wrap.querySelectorAll('[data-toggle-supervisor]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-toggle-supervisor');
+      const appointed = btn.getAttribute('data-next-appointed') === '1';
+      const member = members.find((x) => x.id === id);
+      const label = member?.name || id;
+      const warning = appointed
+        ? `確定指派「${label}」為監督者？指派監督者只能新增任務、確認任務、指派執行者與複核人；等級／信任升降與其他管理權限須原始監督者同意，也不能動原始監督者。原始監督者權限最高，可隨時撤銷；降信任會直接清除監督者身分。`
+        : `確定撤銷「${label}」的監督者身分？撤銷後回到他先前的信任等級（執行，或複核跟討論）。`;
+      if (!confirm(warning)) return;
+      try {
+        await api(`/api/members/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ supervisor_appointed: appointed }),
+        });
+        showToast(appointed ? `已指派「${label}」為監督者` : `已撤銷「${label}」的監督者身分`);
         await loadSecurityStatus();
       } catch (err) {
         showToast(err.message);
@@ -1715,19 +1965,19 @@ function renderCloudflareTab() {
     {
       title: 'SUPERVISOR_TOKEN（監督者主密鑰）',
       sub: s.supervisor_token_configured
-        ? `Cloudflare Secret 已加密啟用 · 長度 ${s.supervisor_token_length} 字元`
+        ? 'Cloudflare Secret 已加密啟用'
         : '尚未於 Cloudflare 設定',
-      right: s.supervisor_token_fingerprint || '未設定',
+      right: s.supervisor_token_configured ? '已設定' : '未設定',
     },
     {
       title: 'MUSE_A_TOKEN（Cloudflare Secret 備援）',
       sub: s.env_fallbacks.muse_a.configured ? '已設定（若成員頁未自訂置換則生效）' : '未設定',
-      right: s.env_fallbacks.muse_a.fingerprint || '—',
+      right: s.env_fallbacks.muse_a.configured ? '已設定' : '未設定',
     },
     {
       title: 'MUSE_B_TOKEN（Cloudflare Secret 備援）',
       sub: s.env_fallbacks.muse_b.configured ? '已設定（若成員頁未自訂置換則生效）' : '未設定',
-      right: s.env_fallbacks.muse_b.fingerprint || '—',
+      right: s.env_fallbacks.muse_b.configured ? '已設定' : '未設定',
     },
     {
       title: 'Cloudflare Access（RS256 JWT 驗簽）',
@@ -1831,6 +2081,7 @@ function renderAll(scrollToBottom = false) {
   renderFloorBar();
   renderMessages(scrollToBottom);
   renderTasks();
+  renderMemberLevels();
 }
 
 function showAuthGate(errorMsg = '') {
@@ -1882,6 +2133,8 @@ async function tryAuthenticate(token, remember = false) {
     role: res.role,
     color: res.role === 'supervisor' ? 'supervisor' : 'teal',
     is_supervisor: res.role === 'supervisor',
+    is_root_supervisor: res.role === 'supervisor',
+    permission_level: res.role === 'supervisor' ? 'root_supervisor' : 'discuss',
   };
   if (token && remember) {
     localStorage.setItem(STORAGE_KEY, token);
@@ -2034,12 +2287,17 @@ function bindEvents() {
       assignee: $('task-assignee-select').value,
       reviewer: $('task-reviewer-select').value,
     };
+    if (payload.reviewer && payload.reviewer === payload.assignee) {
+      showToast('複核人不能與負責人相同（自複核硬擋），請換一位複核人');
+      return;
+    }
     if (!editId && isSupervisor()) {
       payload.confirm_immediately = $('task-confirm-now').checked;
     }
 
     try {
       if (editId) {
+        payload.expected_updated_at = state.taskEditUpdatedAt;
         const res = await api(`/api/tasks/${editId}`, {
           method: 'PATCH',
           body: JSON.stringify(payload),
@@ -2064,7 +2322,7 @@ function bindEvents() {
 
   // Tabbed Settings Modal
   $('btn-settings').addEventListener('click', async () => {
-    if (!state.room || !isSupervisor()) return;
+    if (!state.room) return;
     $('set-room-title').value = state.room.title || 'Muse Amigos';
     $('set-sup-name').value = state.room.supervisor_name || '監督者';
     $('set-sup-title').value = state.room.supervisor_title || '監督者';
@@ -2075,7 +2333,9 @@ function bindEvents() {
     $('set-daily-limit').value = String(state.room.max_daily_dispatches || 20);
     $('set-lease-min').value = String(state.room.lease_minutes || 60);
     closeRevealedTokenModal();
+    if (!isRootSupervisor()) switchSettingsTab('members');
     $('settings-modal').classList.remove('hidden');
+    applyRoleVisibility();
     await loadSecurityStatus();
   });
 
@@ -2117,6 +2377,8 @@ function bindEvents() {
   });
 
   // Add New Unlimited Member
+  $('btn-refresh-member-audit')?.addEventListener('click', () => loadMemberAudit());
+
   $('add-member-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = $('new-member-name').value.trim();
@@ -2143,7 +2405,7 @@ function bindEvents() {
       $('new-member-id').value = '';
       $('new-member-token').value = '';
       showRevealedToken(res.member.id, res.member.name, res.one_time_token);
-      showToast(`已加入與會者「${res.member.name}」`);
+      showToast(`已加入「${res.member.name}」（預設停用，adapter 驗證後再按啟用）`);
       await loadSecurityStatus();
     } catch (err) {
       showToast(err.message);

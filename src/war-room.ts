@@ -2,10 +2,8 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   clampInt,
   computeTaskScopeHash,
-  computeTokenFingerprint,
   detectMentionTarget,
   errorResponse,
-  fingerprintFromHash,
   generateHighEntropyToken,
   isUsableSecret,
   jsonResponse,
@@ -28,6 +26,7 @@ import type {
   MessageKind,
   MessageReplyMeta,
   MessageTarget,
+  PermissionLevel,
   PollResponse,
   RoomMode,
   RoomPhase,
@@ -125,6 +124,9 @@ interface TopicRow {
 
 interface AgentRow {
   id: AgentId;
+  kind: string | null;
+  trusted: number | null;
+  supervisor_appointed: number | null;
   name: string;
   role: string;
   color: AgentColor;
@@ -161,6 +163,8 @@ interface TaskRow {
   forbidden: string;
   assignee: AgentId;
   reviewer: AgentId | 'supervisor' | null;
+  reviewer_suggested: number | null;
+  awaiting_supervisor: number | null;
   status: TaskStatus;
   proposed_by: SenderId;
   confirmed_by_supervisor: number;
@@ -198,43 +202,37 @@ interface AuditRow {
   created_at: number;
 }
 
+// Audit is public read-only, so token material must never ride along:
+// strip fingerprint/token fields (including historical records written
+// before this rule) and any sha256: fingerprint-looking string values.
+const AUDIT_SECRET_KEY = /fingerprint|token_hash|one_time_token|custom_token|^token$/i;
+const FINGERPRINT_VALUE = /sha256:[0-9a-f]{4,}/i;
+function scrubAuditDetail(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(scrubAuditDetail);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (AUDIT_SECRET_KEY.test(k)) continue;
+      out[k] = scrubAuditDetail(v);
+    }
+    return out;
+  }
+  if (typeof value === 'string' && FINGERPRINT_VALUE.test(value)) return '[hidden]';
+  return value;
+}
+
 export class WarRoomDO extends DurableObject<Env> {
   private sql: SqlStorage;
   private liveSeenAt: Record<string, number> = {};
   private lastPersistedSeenAt: Record<string, number> = {};
   private agentRateWindow: Record<string, number[]> = {};
-  private envFingerprints: {
-    supervisor: string | null;
-    muse_a: string | null;
-    muse_b: string | null;
-  } = {
-    supervisor: null,
-    muse_a: null,
-    muse_b: null,
-  };
-
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
 
     ctx.blockConcurrencyWhile(async () => {
       this.initSchema();
-      await this.initEnvFingerprints();
     });
-  }
-
-  private async initEnvFingerprints(): Promise<void> {
-    if (isUsableSecret(this.env.SUPERVISOR_TOKEN)) {
-      this.envFingerprints.supervisor = await computeTokenFingerprint(
-        this.env.SUPERVISOR_TOKEN.trim()
-      );
-    }
-    if (isUsableSecret(this.env.MUSE_A_TOKEN)) {
-      this.envFingerprints.muse_a = await computeTokenFingerprint(this.env.MUSE_A_TOKEN.trim());
-    }
-    if (isUsableSecret(this.env.MUSE_B_TOKEN)) {
-      this.envFingerprints.muse_b = await computeTokenFingerprint(this.env.MUSE_B_TOKEN.trim());
-    }
   }
 
   private safeAlter(statement: string): void {
@@ -299,7 +297,10 @@ export class WarRoomDO extends DurableObject<Env> {
         token_hash TEXT,
         token_fingerprint TEXT,
         token_updated_at INTEGER,
-        sort_order INTEGER NOT NULL DEFAULT 0
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        kind TEXT NOT NULL DEFAULT 'external',
+        trusted INTEGER NOT NULL DEFAULT 0,
+        supervisor_appointed INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE TABLE IF NOT EXISTS messages (
@@ -328,6 +329,7 @@ export class WarRoomDO extends DurableObject<Env> {
         forbidden TEXT NOT NULL DEFAULT '',
         assignee TEXT NOT NULL,
         reviewer TEXT,
+        awaiting_supervisor INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL DEFAULT 'proposed',
         proposed_by TEXT NOT NULL,
         confirmed_by_supervisor INTEGER NOT NULL DEFAULT 0,
@@ -389,6 +391,47 @@ export class WarRoomDO extends DurableObject<Env> {
     this.safeAlter(`ALTER TABLE agents ADD COLUMN token_fingerprint TEXT`);
     this.safeAlter(`ALTER TABLE agents ADD COLUMN token_updated_at INTEGER`);
     this.safeAlter(`ALTER TABLE agents ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`);
+    // Registry kind: seed agents are 'builtin'; everyone added later is
+    // 'external' (discuss-only) unless created otherwise. Existing
+    // rows keep working untouched; only the two seed ids are backfilled.
+    this.safeAlter(`ALTER TABLE agents ADD COLUMN kind TEXT NOT NULL DEFAULT 'external'`);
+    this.sql.exec(`UPDATE agents SET kind = 'builtin' WHERE id IN ('muse_a', 'muse_b')`);
+    // Trust tier: external members start discuss-only (trusted=0). Only the
+    // supervisor may promote one to a trusted member (trusted=1), which may
+    // then take tasks / touch task cards / review like a builtin executor
+    // while still being labelled external. Builtin members are implicitly
+    // trusted regardless of this column.
+    this.safeAlter(`ALTER TABLE agents ADD COLUMN trusted INTEGER NOT NULL DEFAULT 0`);
+    // Multi-supervisor hierarchy (T-011): the root supervisor (master
+    // token / CF Access, auth role 'supervisor') may appoint member
+    // entries as supervisors. Appointed supervisors get operational
+    // powers but can never appoint/revoke supervisors or touch root.
+    this.safeAlter(`ALTER TABLE agents ADD COLUMN supervisor_appointed INTEGER NOT NULL DEFAULT 0`);
+    // T-012 simplified: there is no suspended-supervisor state. If a
+    // pre-simplification local DB has the column, clear the appointed
+    // seat for anyone who was suspended (demotion already took their
+    // powers), then drop the column. If an old SQLite cannot DROP
+    // COLUMN, the unused column is simply left behind; no code reads it.
+    try {
+      const agentCols = this.sql.exec(`PRAGMA table_info(agents)`).toArray() as unknown as Array<{
+        name: string;
+      }>;
+      if (agentCols.some((c) => c.name === 'supervisor_suspended')) {
+        this.sql.exec(
+          `UPDATE agents SET supervisor_appointed = 0 WHERE supervisor_suspended = 1`
+        );
+        this.sql.exec(`ALTER TABLE agents DROP COLUMN supervisor_suspended`);
+      }
+    } catch {
+      // Column absent or DROP COLUMN unsupported: nothing to migrate.
+    }
+    // Parked-for-supervisor flag: cards whose assignee/reviewer seat was
+    // vacated (demotion, invalid reviewer) wait publicly for a
+    // supervisor decision instead of being auto-reassigned (T-011).
+    this.safeAlter(`ALTER TABLE tasks ADD COLUMN awaiting_supervisor INTEGER NOT NULL DEFAULT 0`);
+    // Reviewer pre-fill visibility: 1 while a draft's reviewer is only a
+    // system suggestion awaiting the supervisor's confirming decision.
+    this.safeAlter(`ALTER TABLE tasks ADD COLUMN reviewer_suggested INTEGER NOT NULL DEFAULT 0`);
 
     this.safeAlter(`ALTER TABLE messages ADD COLUMN topic_id TEXT NOT NULL DEFAULT 'topic-main'`);
     this.safeAlter(`ALTER TABLE tasks ADD COLUMN topic_id TEXT NOT NULL DEFAULT 'topic-main'`);
@@ -461,14 +504,14 @@ export class WarRoomDO extends DurableObject<Env> {
     const agentBRole = this.env.DEFAULT_MUSE_B_ROLE || '深挖研究 / 挑戰與複核';
 
     this.sql.exec(
-      `INSERT OR IGNORE INTO agents (id, name, role, color, enabled, state, last_seen_at, cursor_msg_id, handled_turn_seq, sort_order)
-       VALUES ('muse_a', ?, ?, 'teal', 1, 'offline', NULL, 0, 0, 1)`,
+      `INSERT OR IGNORE INTO agents (id, name, role, color, enabled, state, last_seen_at, cursor_msg_id, handled_turn_seq, sort_order, kind)
+       VALUES ('muse_a', ?, ?, 'teal', 1, 'offline', NULL, 0, 0, 1, 'builtin')`,
       agentAName,
       agentARole
     );
     this.sql.exec(
-      `INSERT OR IGNORE INTO agents (id, name, role, color, enabled, state, last_seen_at, cursor_msg_id, handled_turn_seq, sort_order)
-       VALUES ('muse_b', ?, ?, 'amber', 1, 'offline', NULL, 0, 0, 2)`,
+      `INSERT OR IGNORE INTO agents (id, name, role, color, enabled, state, last_seen_at, cursor_msg_id, handled_turn_seq, sort_order, kind)
+       VALUES ('muse_b', ?, ?, 'amber', 1, 'offline', NULL, 0, 0, 2, 'builtin')`,
       agentBName,
       agentBRole
     );
@@ -558,6 +601,84 @@ export class WarRoomDO extends DurableObject<Env> {
     return this.getEnabledAgentRows().map((r) => r.id);
   }
 
+  // Task-capable = builtin, or an external member the supervisor promoted
+  // to trusted. Everyone else external is discuss-only: may speak in chat,
+  // but must never be a task assignee/reviewer and must never create or
+  // mutate task cards. Unknown ids are never task-capable.
+  private canTakeTasks(id: string | null | undefined): boolean {
+    if (!id || id === 'supervisor') return false;
+    const row = this.getAgentRows()[id];
+    if (!row) return false;
+    return row.kind === 'builtin' || row.trusted === 1;
+  }
+
+  private isDiscussOnly(id: string | null | undefined): boolean {
+    if (!id || id === 'supervisor') return false;
+    return !this.canTakeTasks(id);
+  }
+
+  // ---- Permission hierarchy (T-011, narrowed by T-012) ----
+  // Four tiers: root_supervisor > appointed supervisor > execute >
+  // review/discuss. Appointed supervisors may ONLY create tasks, confirm
+  // tasks, and assign assignee/reviewer; every other management power
+  // (trust/level, wake, pause/resume, topics, delete, settings) is
+  // root-only. Audit is public read-only. One member, one level:
+  // demoting trust clears execute + appointed supervisor together.
+  private isRootSupervisor(role: AuthRole): boolean {
+    return role === 'supervisor';
+  }
+
+  private isAppointedSupervisor(role: AuthRole): boolean {
+    if (role === 'supervisor') return false;
+    const row = this.getAgentRows()[role];
+    return Boolean(row && row.enabled === 1 && row.supervisor_appointed === 1);
+  }
+
+
+  private isSupervisor(role: AuthRole): boolean {
+    return this.isRootSupervisor(role) || this.isAppointedSupervisor(role);
+  }
+
+  // Self-supervision guard: an appointed supervisor who is also a member
+  // may not use supervisor powers on a card they proposed, execute, or
+  // review, nor reassign a card to themselves. Root is unaffected (root
+  // is not a member entry). Another supervisor / root must decide.
+  private isSelfSupervision(
+    role: AuthRole,
+    task: { proposed_by?: string | null; assignee?: string | null; reviewer?: string | null }
+  ): boolean {
+    return (
+      this.isAppointedSupervisor(role) &&
+      (task.proposed_by === role || task.assignee === role || task.reviewer === role)
+    );
+  }
+
+  private permissionLevelForRow(row: AgentRow): PermissionLevel {
+    if (row.supervisor_appointed === 1 && row.enabled === 1) return 'supervisor';
+    if (row.kind === 'builtin' || row.trusted === 1) return 'execute';
+    // Ordinary member: discuss, plus review when a supervisor assigns it.
+    return 'review';
+  }
+
+  private supervisorActorName(role: AuthRole): string {
+    if (role === 'supervisor') return this.getMetaRow().supervisor_name || '監督者';
+    const row = this.getAgentRows()[role];
+    return `${row?.name || role}（監督者）`;
+  }
+
+  // Default reviewer only rotates among enabled task-capable agents
+  // (builtin or supervisor-trusted external), falling back to supervisor.
+  // This only pre-fills a NEW proposal; it never changes an existing
+  // card's reviewer (T-011: no automatic reassignment).
+  private defaultReviewerFor(assignee: AgentId): AgentId | 'supervisor' {
+    const capableIds = this.getEnabledAgentRows()
+      .filter((r) => r.kind === 'builtin' || r.trusted === 1)
+      .map((r) => r.id);
+    const next = nextParticipant(assignee, capableIds);
+    if (next && next !== assignee) return next;
+    return capableIds.find((id) => id !== assignee) || 'supervisor';
+  }
+
   private getEnvFallbackToken(agentId: AgentId): string | null {
     if (agentId === 'muse_a' && isUsableSecret(this.env.MUSE_A_TOKEN)) {
       return this.env.MUSE_A_TOKEN.trim();
@@ -565,12 +686,6 @@ export class WarRoomDO extends DurableObject<Env> {
     if (agentId === 'muse_b' && isUsableSecret(this.env.MUSE_B_TOKEN)) {
       return this.env.MUSE_B_TOKEN.trim();
     }
-    return null;
-  }
-
-  private getEnvFallbackFingerprint(agentId: AgentId): string | null {
-    if (agentId === 'muse_a') return this.envFingerprints.muse_a;
-    if (agentId === 'muse_b') return this.envFingerprints.muse_b;
     return null;
   }
 
@@ -622,16 +737,21 @@ export class WarRoomDO extends DurableObject<Env> {
         role: meta.supervisor_title || '監督者',
         color: 'supervisor',
         is_supervisor: true,
+        is_root_supervisor: true,
+        permission_level: 'root_supervisor',
       };
     }
     const ag = this.getAgentRows()[role];
+    const appointed = this.isAppointedSupervisor(role);
     return {
       id: role,
       name: ag?.name || role,
       title: ag?.role || '與會者',
       role: ag?.role || '與會者',
       color: ag?.color || 'teal',
-      is_supervisor: false,
+      is_supervisor: appointed,
+      is_root_supervisor: false,
+      permission_level: ag ? this.permissionLevelForRow(ag) : 'discuss',
     };
   }
 
@@ -644,18 +764,21 @@ export class WarRoomDO extends DurableObject<Env> {
         : row.state
       : 'offline';
 
+    // Token fingerprints are never exposed in any API response or UI
+    // (supervisor instruction); only the source kind is reported.
     let tokenSource: 'custom' | 'env' | 'none' = 'none';
-    let tokenFingerprint: string | null = null;
     if (row.token_hash) {
       tokenSource = 'custom';
-      tokenFingerprint = row.token_fingerprint || fingerprintFromHash(row.token_hash);
     } else if (this.getEnvFallbackToken(row.id)) {
       tokenSource = 'env';
-      tokenFingerprint = this.getEnvFallbackFingerprint(row.id);
     }
 
     return {
       id: row.id,
+      kind: row.kind === 'builtin' ? 'builtin' : 'external',
+      trusted: row.kind === 'builtin' || row.trusted === 1,
+      appointed_supervisor: row.supervisor_appointed === 1,
+      permission_level: this.permissionLevelForRow(row),
       name: row.name,
       role: row.role,
       color: normalizeAgentColor(row.color, row.sort_order),
@@ -665,7 +788,6 @@ export class WarRoomDO extends DurableObject<Env> {
       cursor_msg_id: row.cursor_msg_id,
       handled_turn_seq: row.handled_turn_seq,
       token_source: tokenSource,
-      token_fingerprint: tokenFingerprint,
       token_updated_at: row.token_updated_at ?? null,
       sort_order: row.sort_order,
     };
@@ -817,6 +939,8 @@ export class WarRoomDO extends DurableObject<Env> {
       forbidden: row.forbidden || '',
       assignee: row.assignee,
       reviewer: row.reviewer,
+      reviewer_is_suggestion: row.reviewer_suggested === 1,
+      awaiting_supervisor_disposition: row.awaiting_supervisor === 1,
       status: row.status,
       proposed_by: row.proposed_by,
       confirmed_by_supervisor: row.confirmed_by_supervisor === 1,
@@ -876,7 +1000,9 @@ export class WarRoomDO extends DurableObject<Env> {
       let detail: Record<string, unknown> | null = null;
       if (r.detail_json) {
         try {
-          detail = JSON.parse(r.detail_json) as Record<string, unknown>;
+          detail = scrubAuditDetail(
+            JSON.parse(r.detail_json) as Record<string, unknown>
+          ) as Record<string, unknown>;
         } catch {
           detail = null;
         }
@@ -960,7 +1086,7 @@ export class WarRoomDO extends DurableObject<Env> {
     });
   }
 
-  private async handleCreateWake(request: Request): Promise<Response> {
+  private async handleCreateWake(request: Request, actor: AuthRole): Promise<Response> {
     const body = (await request.json().catch(() => null)) as {
       topic_id?: string;
       target?: string;
@@ -1001,9 +1127,10 @@ export class WarRoomDO extends DurableObject<Env> {
       }
       this.sql.exec(
         `INSERT INTO wake_requests (topic_id, target, requested_by, requested_at, status, updated_at)
-         VALUES (?, ?, 'supervisor', ?, 'pending', ?)`,
+         VALUES (?, ?, ?, ?, 'pending', ?)`,
         topic.id,
         target,
+        actor,
         now,
         now
       );
@@ -1011,7 +1138,7 @@ export class WarRoomDO extends DurableObject<Env> {
         .exec(`SELECT * FROM wake_requests WHERE id = last_insert_rowid()`)
         .toArray()[0] as unknown as WakeRow;
       created.push(this.mapWake(row));
-      this.recordAudit('supervisor', 'wake_requested', null, {
+      this.recordAudit(actor, 'wake_requested', null, {
         wake_id: row.id,
         topic_id: topic.id,
         target,
@@ -1141,7 +1268,7 @@ export class WarRoomDO extends DurableObject<Env> {
     const topic = this.resolveTopicRow(requestedTopicId);
     const room = this.buildRoomState(topic.id);
     const messages =
-      role !== 'supervisor' && room.mode === 'dispatch_only'
+      !this.isSupervisor(role) && room.mode === 'dispatch_only'
         ? []
         : this.getMessages(limit, 0, topic.id);
 
@@ -1171,10 +1298,15 @@ export class WarRoomDO extends DurableObject<Env> {
   ): void {
     const frame = JSON.stringify({ type, payload, server_time: Date.now() });
     const enabledIds = new Set(this.getEnabledAgentIds());
+    const supervisorIds = new Set(
+      this.getEnabledAgentRows()
+        .filter((r) => r.supervisor_appointed === 1)
+        .map((r) => r.id)
+    );
     for (const ws of this.ctx.getWebSockets()) {
       const tags = this.ctx.getTags(ws);
       if (opts?.supervisorOnly) {
-        if (!tags.includes('supervisor')) continue;
+        if (!tags.includes('supervisor') && !tags.some((t) => supervisorIds.has(t))) continue;
       } else if (!tags.includes('supervisor') && !tags.some((t) => enabledIds.has(t))) {
         // Disabled/removed members keep no read access, even if their
         // socket has not finished closing yet.
@@ -1328,6 +1460,156 @@ export class WarRoomDO extends DurableObject<Env> {
       target: 'all',
       meta: meta ?? null,
     }).message;
+  }
+
+  // Demotion disposition (T-010, revised by T-011 supervisor ruling
+  // 2026-12-21): demoting a trusted external member returns them to an
+  // ordinary member who keeps ONLY the reviewer role — and even that
+  // only for cards a supervisor NEWLY assigns after the demotion.
+  // Execution cards (proposed/assigned/in_progress/blocked) are
+  // unassigned, un-confirmed and parked blocked; every card naming them
+  // as reviewer (any undecided status) has the reviewer seat vacated
+  // and parked publicly (awaiting_supervisor) for the supervisor to
+  // reassign / freeze / complete / delete. Nothing is auto-reassigned
+  // and nothing returns to the demoted member. A card they executed
+  // that is already in review by someone else is left alone; if the
+  // reviewer returns it, handleUpdateTask parks it instead of bouncing
+  // it back into their hands.
+  private async handleMemberDemotion(
+    memberId: AgentId,
+    memberName: string,
+    actor: AuthRole = 'supervisor'
+  ): Promise<
+    Array<{
+      id: string;
+      title: string;
+      topic_id: string;
+      previous_status: TaskStatus;
+      roles: string[];
+    }>
+  > {
+    const now = Date.now();
+    const affected: Array<{
+      id: string;
+      title: string;
+      topic_id: string;
+      previous_status: TaskStatus;
+      roles: string[];
+    }> = [];
+    const affectedTopics = new Set<string>();
+
+    for (const task of this.getTasks('all')) {
+      const wasAssignee =
+        task.assignee === memberId &&
+        ['proposed', 'assigned', 'in_progress', 'blocked'].includes(task.status);
+      const wasReviewer =
+        task.reviewer === memberId &&
+        ['proposed', 'assigned', 'in_progress', 'review', 'blocked'].includes(task.status);
+      if (!wasAssignee && !wasReviewer) continue;
+
+      const roles: string[] = [];
+      if (wasAssignee) roles.push('執行');
+      if (wasReviewer) roles.push('複核');
+      const note =
+        `${task.progress_note ? `${task.progress_note}\n` : ''}` +
+        `[降級處置]「${memberName}」已降回普通成員（只保留複核角色），此卡解除${roles.join('＋')}歸屬，` +
+        `公開停放等待監督者決定：改派／凍結（保持卡關）／完成／刪除。` +
+        `未決任務不會回到被降級者手上；之後監督者可再新指派他複核。`;
+
+      if (wasAssignee) {
+        // Scope hash covers the assignee, so recompute it for the empty
+        // sentinel and drop the supervisor confirmation: nobody may
+        // execute this card until the supervisor reassigns + re-confirms.
+        const scopeHash = await computeTaskScopeHash({
+          title: task.title,
+          description: task.description,
+          forbidden: task.forbidden,
+          deliverable: task.deliverable,
+          assignee: '',
+        });
+        this.sql.exec(
+          `UPDATE tasks SET
+            assignee = '', reviewer = ?, reviewer_suggested = CASE WHEN ? THEN 0 ELSE reviewer_suggested END,
+            awaiting_supervisor = 1, status = 'blocked',
+            confirmed_by_supervisor = 0, scope_hash = ?, confirmed_scope_hash = NULL,
+            lease_expires_at = NULL, progress_note = ?, updated_at = ?
+           WHERE id = ?`,
+          wasReviewer ? null : task.reviewer,
+          wasReviewer ? 1 : 0,
+          scopeHash,
+          note,
+          now,
+          task.id
+        );
+      } else {
+        // Reviewer-only: vacate the reviewer seat and park publicly.
+        // A card already in review also parks blocked (nobody may
+        // approve it until the supervisor assigns a reviewer); a card
+        // still being executed by someone else keeps executing with
+        // the reviewer seat visibly awaiting a supervisor decision.
+        const parkBlocked = task.status === 'review';
+        this.sql.exec(
+          `UPDATE tasks SET
+            reviewer = NULL, reviewer_suggested = 0, awaiting_supervisor = 1,
+            status = ?, lease_expires_at = ?, progress_note = ?, updated_at = ?
+           WHERE id = ?`,
+          parkBlocked ? 'blocked' : task.status,
+          parkBlocked ? null : task.lease_expires_at,
+          note,
+          now,
+          task.id
+        );
+      }
+
+      this.recordAudit('system', 'task_unassigned_on_demotion', task.id, {
+        member_id: memberId,
+        demoted_by: actor,
+        previous_status: task.status,
+        previous_assignee: task.assignee,
+        previous_reviewer: task.reviewer,
+        roles,
+        disposition_options: ['reassign', 'freeze', 'complete', 'delete'],
+      });
+      affected.push({
+        id: task.id,
+        title: task.title,
+        topic_id: task.topic_id,
+        previous_status: task.status,
+        roles,
+      });
+      affectedTopics.add(task.topic_id);
+    }
+
+    if (affected.length === 0) {
+      this.postSystem(
+        `ℹ️ 監督者：「${memberName}」已降回普通成員（只保留複核角色），仍可被喚醒參與討論，` +
+          `之後你可再新指派他複核；目前沒有未決任務卡需要處置。` +
+          `若要派執行任務給他，需先重新升級為信任成員。`
+      );
+    } else {
+      for (const topicId of affectedTopics) {
+        const cards = affected.filter((a) => a.topic_id === topicId);
+        const list = cards
+          .map((a) => `${a.id}「${a.title}」（原${a.roles.join('＋')}，${a.previous_status}）`)
+          .join('、');
+        this.postSystem(
+          `⚠️ 監督者：「${memberName}」已降回普通成員（只保留複核角色），仍可被喚醒參與討論，` +
+            `但未決任務不再屬於他、不會再因任務喚醒他執行；已指派給他的複核也已解除，` +
+            `之後由你決定是否再新指派他複核。` +
+            `以下 ${cards.length} 張卡已解除歸屬並公開停放，進度在看板上可見，等待你處置：${list}。` +
+            `下一步選項：1) 改派——開啟任務卡「編輯／改派」換負責人或複核人，改派後重新確認派單；` +
+            `2) 凍結——保持卡關不動，之後再決定；3) 完成——開啟任務卡按「驗收完成」；` +
+            `4) 刪除——開啟任務卡按「刪除」。系統不會自動轉派。`,
+          { demoted_member_id: memberId, affected_task_ids: cards.map((a) => a.id) },
+          topicId
+        );
+        this.broadcast('tasks', { topic_id: topicId, tasks: this.getTasks(topicId) });
+      }
+    }
+
+    this.touchAgentPresence(memberId, { state: 'idle', forcePersist: true });
+    await this.scheduleNextLeaseAlarm();
+    return affected;
   }
 
   private updateTopicState(
@@ -1608,14 +1890,20 @@ export class WarRoomDO extends DurableObject<Env> {
       return { should_wake: false, wake_reason: null, wake_key: null, suggested_poll_ms: 2_500, wake_msg_id: 0 };
     }
 
-    // EXECUTING phase: only verified, scope_hash-intact tasks trigger execution
-    const assignedTasks = tasks.filter(
-      (t) =>
-        t.assignee === agent &&
-        t.status === 'assigned' &&
-        t.confirmed_by_supervisor &&
-        t.confirmed_scope_hash === t.scope_hash
-    );
+    // EXECUTING phase: only verified, scope_hash-intact tasks trigger execution.
+    // Discuss-only external members must never be woken into execution by a
+    // legacy card naming them; supervisor-trusted external members wake
+    // exactly like builtin executors.
+    const assignedTasks =
+      this.canTakeTasks(agent)
+        ? tasks.filter(
+            (t) =>
+              t.assignee === agent &&
+              (t.status === 'assigned' || t.status === 'in_progress') &&
+              t.confirmed_by_supervisor &&
+              t.confirmed_scope_hash === t.scope_hash
+          )
+        : [];
     if (assignedTasks.length > 0) {
       return {
         should_wake: true,
@@ -1626,6 +1914,9 @@ export class WarRoomDO extends DurableObject<Env> {
       };
     }
 
+    // Reviewer wake: an ordinary member keeps the reviewer role, so a
+    // supervisor-assigned review card wakes them even though they may
+    // never be woken into execution.
     const reviewTasks = tasks.filter(
       (t) => t.reviewer === agent && t.status === 'review' && t.confirmed_by_supervisor
     );
@@ -1768,8 +2059,8 @@ export class WarRoomDO extends DurableObject<Env> {
       this.updateRoomMeta({ active_topic_id: topicRow.id });
     }
 
-    if (role === 'supervisor' && content.startsWith('/')) {
-      const cmdRes = await this.handleSupervisorSlashCommand(content, topicRow.id);
+    if (this.isSupervisor(role) && content.startsWith('/')) {
+      const cmdRes = await this.handleSupervisorSlashCommand(content, topicRow.id, role);
       if (cmdRes) return cmdRes;
     }
 
@@ -1875,21 +2166,65 @@ export class WarRoomDO extends DurableObject<Env> {
 
     const enabledIds = this.getEnabledAgentIds();
     const createdTasks: TaskItem[] = [];
-    if (Array.isArray(body.proposed_tasks) && body.proposed_tasks.length > 0) {
+    // Discuss-only external members may discuss in chat but cannot create
+    // task drafts, even bundled into a message; their proposed_tasks are
+    // dropped. Trusted external members may propose like builtin members,
+    // and supervisors may always propose. T-011: an invalid reviewer in a
+    // proposal (self-review, unknown member, or an ordinary member named
+    // by a non-supervisor) is NOT auto-replaced — the reviewer seat is
+    // parked empty, publicly awaiting a supervisor decision.
+    if (
+      Array.isArray(body.proposed_tasks) &&
+      body.proposed_tasks.length > 0 &&
+      (this.isSupervisor(role) || !this.isDiscussOnly(role))
+    ) {
       for (const raw of body.proposed_tasks.slice(0, 10)) {
         if (!raw.title || !raw.assignee || !agentsMap[raw.assignee]) continue;
-        const defaultReviewer = nextParticipant(raw.assignee, enabledIds) || 'supervisor';
+        if (!this.canTakeTasks(raw.assignee)) continue; // discuss-only assignee
+        const reviewerParked =
+          raw.reviewer !== undefined &&
+          raw.reviewer !== null &&
+          (raw.reviewer === raw.assignee ||
+            (raw.reviewer !== 'supervisor' && !agentsMap[raw.reviewer]) ||
+            (!this.isSupervisor(role) && this.isDiscussOnly(raw.reviewer)));
+        const reviewer =
+          raw.reviewer === undefined
+            ? this.defaultReviewerFor(raw.assignee)
+            : reviewerParked
+              ? null
+              : raw.reviewer;
+        const parkReason =
+          raw.reviewer === raw.assignee
+            ? 'self_review'
+            : raw.reviewer && raw.reviewer !== 'supervisor' && !agentsMap[raw.reviewer]
+              ? 'unknown_reviewer'
+              : 'ordinary_reviewer_requires_supervisor';
         const created = await this.createTaskRecord({
           topic_id: topicRow.id,
           title: raw.title.trim(),
           description: (raw.description || '').trim(),
           forbidden: (raw.forbidden || '').trim(),
           assignee: raw.assignee,
-          reviewer: raw.reviewer !== undefined ? raw.reviewer : defaultReviewer,
+          reviewer,
+          reviewer_is_suggestion: raw.reviewer === undefined && Boolean(reviewer),
           proposed_by: role,
           deliverable: (raw.deliverable || '').trim(),
           confirmed: false,
+          awaiting_supervisor: reviewerParked,
+          progress_note: reviewerParked
+            ? `[待監督者決定] 草案原複核人 ${raw.reviewer} 不可直接指派（${parkReason}），` +
+              `複核歸屬已解除並公開停放，未自動更換；等待監督者決定複核人。`
+            : '',
         });
+        if (reviewerParked) {
+          this.recordAudit('system', 'reviewer_parked_awaiting_supervisor', created.id, {
+            previous_reviewer: raw.reviewer,
+            new_reviewer: null,
+            reason: parkReason,
+            source: 'proposed_tasks',
+            proposed_by: role,
+          });
+        }
         createdTasks.push(created);
       }
     }
@@ -2004,8 +2339,8 @@ export class WarRoomDO extends DurableObject<Env> {
   }
 
   private handleDeleteMessage(msgId: number, role: AuthRole): Response {
-    if (role !== 'supervisor') {
-      return errorResponse('Only supervisor can delete messages', 403, 'FORBIDDEN');
+    if (!this.isRootSupervisor(role)) {
+      return errorResponse('Only the root supervisor can delete messages', 403, 'ROOT_SUPERVISOR_ONLY');
     }
     const existing = this.getMessageById(msgId);
     if (!existing) {
@@ -2024,12 +2359,25 @@ export class WarRoomDO extends DurableObject<Env> {
 
   private async handleSupervisorSlashCommand(
     content: string,
-    topicId: string
+    topicId: string,
+    actor: AuthRole = 'supervisor'
   ): Promise<Response | null> {
     const parts = content.split(/\s+/);
     const cmd = parts[0].toLowerCase();
 
-    if (cmd === '/stop' || cmd === '/pause') return this.handlePause(topicId);
+    // T-012: appointed supervisors may only confirm via slash command;
+    // pause/resume/extend are root-only management powers.
+    if (
+      (cmd === '/stop' || cmd === '/pause' || cmd === '/resume' || cmd === '/more') &&
+      !this.isRootSupervisor(actor)
+    ) {
+      return errorResponse(
+        'Only the root supervisor can pause, resume, or extend turns',
+        403,
+        'ROOT_SUPERVISOR_ONLY'
+      );
+    }
+    if (cmd === '/stop' || cmd === '/pause') return this.handlePause(topicId, actor);
     if (cmd === '/resume') {
       const targetArg = parts[1]?.toLowerCase();
       const enabledIds = this.getEnabledAgentIds();
@@ -2039,10 +2387,10 @@ export class WarRoomDO extends DurableObject<Env> {
           : targetArg === 'b' && enabledIds.includes('muse_b')
             ? 'muse_b'
             : enabledIds[0] || 'muse_a';
-      return this.handleResume(speaker, topicId);
+      return this.handleResume(speaker, topicId, actor);
     }
-    if (cmd === '/go' || cmd === '/confirm') return this.handleConfirmTasks(topicId);
-    if (cmd === '/more') return this.handleExtendTurns(clampInt(parts[1] ?? 4, 1, 12, 4), topicId);
+    if (cmd === '/go' || cmd === '/confirm') return this.handleConfirmTasks(topicId, actor);
+    if (cmd === '/more') return this.handleExtendTurns(clampInt(parts[1] ?? 4, 1, 12, 4), topicId, actor);
     return null;
   }
 
@@ -2053,9 +2401,12 @@ export class WarRoomDO extends DurableObject<Env> {
     forbidden: string;
     assignee: AgentId;
     reviewer: AgentId | 'supervisor' | null;
+    reviewer_is_suggestion?: boolean;
     proposed_by: SenderId;
     deliverable: string;
     confirmed: boolean;
+    awaiting_supervisor?: boolean;
+    progress_note?: string;
   }): Promise<TaskItem> {
     const id = this.nextTaskId();
     const now = Date.now();
@@ -2072,10 +2423,10 @@ export class WarRoomDO extends DurableObject<Env> {
 
     this.sql.exec(
       `INSERT INTO tasks (
-        id, topic_id, title, description, forbidden, assignee, reviewer, status, proposed_by,
+        id, topic_id, title, description, forbidden, assignee, reviewer, reviewer_suggested, awaiting_supervisor, status, proposed_by,
         confirmed_by_supervisor, scope_hash, confirmed_scope_hash, lease_expires_at,
         deliverable, progress_note, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       input.topic_id,
       input.title,
@@ -2083,6 +2434,8 @@ export class WarRoomDO extends DurableObject<Env> {
       input.forbidden,
       input.assignee,
       input.reviewer,
+      input.reviewer_is_suggestion && !input.confirmed ? 1 : 0,
+      input.awaiting_supervisor ? 1 : 0,
       status,
       input.proposed_by,
       input.confirmed ? 1 : 0,
@@ -2090,6 +2443,7 @@ export class WarRoomDO extends DurableObject<Env> {
       input.confirmed ? scopeHash : null,
       leaseExpiresAt,
       input.deliverable,
+      input.progress_note || '',
       now,
       now
     );
@@ -2098,6 +2452,8 @@ export class WarRoomDO extends DurableObject<Env> {
     this.recordAudit(input.proposed_by, input.confirmed ? 'task_created_confirmed' : 'task_proposed', id, {
       topic_id: input.topic_id,
       assignee: input.assignee,
+      reviewer: input.reviewer,
+      reviewer_is_suggestion: Boolean(input.reviewer_is_suggestion && !input.confirmed),
       scope_hash: scopeHash,
     });
     if (input.confirmed) {
@@ -2121,13 +2477,62 @@ export class WarRoomDO extends DurableObject<Env> {
     } | null;
 
     if (!body || !body.title?.trim()) return errorResponse('Task title is required');
+    if (!this.isSupervisor(role) && this.isDiscussOnly(role)) {
+      return errorResponse(
+        'Discuss-only external agents cannot create task cards; the supervisor must promote them to trusted first',
+        403,
+        'EXTERNAL_TASK_FORBIDDEN'
+      );
+    }
     const agents = this.getAgentRows();
     if (!body.assignee || !agents[body.assignee]) {
       return errorResponse('Task assignee must be a valid room participant');
     }
+    if (!this.canTakeTasks(body.assignee)) {
+      return errorResponse(
+        'Discuss-only external agents cannot be task assignees; the supervisor must promote them to trusted first',
+        403,
+        'EXTERNAL_ASSIGNEE_FORBIDDEN'
+      );
+    }
+    // Self-review hard block (T-010): reviewer must never equal assignee,
+    // for builtin and trusted external members alike — an explicitly
+    // named self-reviewer is rejected, not silently normalized.
+    if (body.reviewer && body.reviewer === body.assignee) {
+      return errorResponse(
+        'Reviewer cannot be the same member as the assignee; self-review is not allowed',
+        403,
+        'SELF_REVIEW_FORBIDDEN'
+      );
+    }
+    if (body.reviewer && body.reviewer !== 'supervisor' && !agents[body.reviewer]) {
+      return errorResponse('Task reviewer must be a valid room participant', 400, 'INVALID_REVIEWER');
+    }
+    // T-011 reviewer role: an ordinary (discuss-only) member may review
+    // ONLY when a supervisor newly assigns them. A non-supervisor naming
+    // one does not get an automatic replacement — the reviewer seat is
+    // parked empty, publicly awaiting a supervisor decision.
+    const reviewerParked =
+      Boolean(body.reviewer) &&
+      !this.isSupervisor(role) &&
+      this.isDiscussOnly(body.reviewer);
 
     const topicRow = this.resolveTopicRow(body.topic_id);
-    const confirmNow = role === 'supervisor' && Boolean(body.confirm_immediately);
+    const confirmNow = this.isSupervisor(role) && Boolean(body.confirm_immediately);
+    if (
+      confirmNow &&
+      this.isSelfSupervision(role, {
+        proposed_by: role,
+        assignee: body.assignee,
+        reviewer: body.reviewer ?? this.defaultReviewerFor(body.assignee),
+      })
+    ) {
+      return errorResponse(
+        'Appointed supervisors cannot confirm their own proposed/assigned/review cards; another supervisor or the root must decide',
+        403,
+        'SELF_SUPERVISION_FORBIDDEN'
+      );
+    }
     const meta = this.getMetaRow();
     if (confirmNow && meta.daily_dispatches_used + 1 > meta.max_daily_dispatches) {
       return errorResponse(
@@ -2137,8 +2542,7 @@ export class WarRoomDO extends DurableObject<Env> {
       );
     }
 
-    const enabledIds = this.getEnabledAgentIds();
-    const defaultReviewer = nextParticipant(body.assignee, enabledIds) || 'supervisor';
+    const defaultReviewer = this.defaultReviewerFor(body.assignee);
 
     const task = await this.createTaskRecord({
       topic_id: topicRow.id,
@@ -2146,17 +2550,36 @@ export class WarRoomDO extends DurableObject<Env> {
       description: (body.description || '').trim(),
       forbidden: (body.forbidden || '').trim(),
       assignee: body.assignee,
-      reviewer: body.reviewer !== undefined ? body.reviewer : defaultReviewer,
+      reviewer: reviewerParked
+        ? null
+        : body.reviewer !== undefined
+          ? body.reviewer
+          : defaultReviewer,
+      reviewer_is_suggestion: body.reviewer === undefined && !reviewerParked,
       proposed_by: role,
       deliverable: (body.deliverable || '').trim(),
       confirmed: confirmNow,
+      awaiting_supervisor: reviewerParked,
+      progress_note: reviewerParked
+        ? `[待監督者決定] 草案原複核人 ${body.reviewer} 是普通成員，只能由監督者新指派複核；` +
+          `複核歸屬已解除並公開停放，未自動更換，等待監督者決定複核人。`
+        : '',
     });
+    if (reviewerParked) {
+      this.recordAudit('system', 'reviewer_parked_awaiting_supervisor', task.id, {
+        previous_reviewer: body.reviewer,
+        new_reviewer: null,
+        reason: 'ordinary_reviewer_requires_supervisor',
+        source: 'task_create',
+        proposed_by: role,
+      });
+    }
 
     if (confirmNow) {
       this.updateRoomMeta({ daily_dispatches_used: meta.daily_dispatches_used + 1 });
       this.updateTopicState(topicRow.id, { phase: 'EXECUTING', next_speaker: null });
       this.postSystem(
-        `${meta.supervisor_name || '監督者'}直接指派任務 ${task.id}「${task.title}」給 ${agents[task.assignee].name}（scope #${task.scope_hash.slice(0, 8)}），開始執行。`,
+        `${this.supervisorActorName(role)}直接指派任務 ${task.id}「${task.title}」給 ${agents[task.assignee].name}（scope #${task.scope_hash.slice(0, 8)}），開始執行。`,
         undefined,
         topicRow.id
       );
@@ -2185,21 +2608,281 @@ export class WarRoomDO extends DurableObject<Env> {
       status?: TaskStatus;
       deliverable?: string;
       progress_note?: string;
+      expected_updated_at?: number;
     } | null;
 
     if (!body) return errorResponse('Invalid JSON payload');
+    // Optimistic concurrency (T-012 e): a supervisor editing from a
+    // stale view (e.g. two supervisors reassigning the same parked
+    // card) is blocked instead of silently overwriting the first
+    // decision; the conflict is recorded in audit and sent to the root
+    // supervisor for arbitration with a public system notice.
+    if (
+      body.expected_updated_at !== undefined &&
+      body.expected_updated_at !== existing.updated_at
+    ) {
+      this.recordAudit(role, 'task_version_conflict_root_arbitration', taskId, {
+        expected_updated_at: body.expected_updated_at,
+        current_updated_at: existing.updated_at,
+        attempted: {
+          assignee: body.assignee ?? null,
+          reviewer: body.reviewer ?? null,
+          status: body.status ?? null,
+        },
+        current: {
+          assignee: existing.assignee,
+          reviewer: existing.reviewer,
+          status: existing.status,
+        },
+        actor_level: this.isRootSupervisor(role)
+          ? 'root_supervisor'
+          : this.isAppointedSupervisor(role)
+            ? 'supervisor'
+            : 'member',
+        arbitration: 'root_supervisor',
+      });
+      if (!this.isRootSupervisor(role)) {
+        this.postSystem(
+          `⚖️ 版本衝突：任務 ${taskId}「${existing.title}」已被先一步修改，` +
+            `${this.supervisorActorName(role)}的後寫入未覆蓋原決定（目前負責 ${existing.assignee || '待改派'}、` +
+            `複核 ${existing.reviewer || '待指派'}、狀態 ${existing.status}）。衝突已記錄 audit，請原始監督者裁決後再改派。`,
+          { task_id: taskId, conflict_actor: role },
+          existing.topic_id
+        );
+      }
+      return errorResponse(
+        'Task was changed by someone else since you opened it; the later write was not applied and the conflict was sent to the root supervisor for arbitration',
+        409,
+        'TASK_VERSION_CONFLICT'
+      );
+    }
+    const actorIsSupervisor = this.isSupervisor(role);
+    // Ordinary member with a supervisor-assigned review duty may act on
+    // that one card (approve / return / flag + note) and nothing else.
+    const isOrdinaryReviewer =
+      !actorIsSupervisor &&
+      this.isDiscussOnly(role) &&
+      existing.reviewer === role &&
+      existing.status === 'review' &&
+      existing.confirmed_by_supervisor;
+    if (!actorIsSupervisor && this.isDiscussOnly(role) && !isOrdinaryReviewer) {
+      return errorResponse(
+        'Discuss-only external agents cannot modify task cards; the supervisor must promote them to trusted first',
+        403,
+        'EXTERNAL_TASK_FORBIDDEN'
+      );
+    }
+    if (isOrdinaryReviewer) {
+      const touchesScope =
+        body.title !== undefined ||
+        body.description !== undefined ||
+        body.forbidden !== undefined ||
+        body.assignee !== undefined ||
+        body.reviewer !== undefined ||
+        body.deliverable !== undefined;
+      if (touchesScope) {
+        return errorResponse(
+          'Reviewer role may only approve, request changes, flag blocked, or add a review note',
+          403,
+          'REVIEWER_SCOPE_FORBIDDEN'
+        );
+      }
+    }
+
+    // T-011 B: reassignment is a supervisor decision, publicly recorded.
+    // Agents (including the assignee/reviewer themselves) may never
+    // change who executes or reviews a card, confirmed or proposed.
+    if (
+      !actorIsSupervisor &&
+      ((body.assignee !== undefined && body.assignee !== existing.assignee) ||
+        (body.reviewer !== undefined && body.reviewer !== existing.reviewer))
+    ) {
+      return errorResponse(
+        'Reassignment is decided by a supervisor only; agents cannot reassign assignee or reviewer',
+        403,
+        'REASSIGNMENT_SUPERVISOR_ONLY'
+      );
+    }
+
+    // Self-supervision: appointed supervisor may not reassign or confirm
+    // a card they proposed/execute/review, nor take a seat themselves.
+    const wantsReassignOrConfirm =
+      (body.assignee !== undefined && body.assignee !== existing.assignee) ||
+      (body.reviewer !== undefined && body.reviewer !== existing.reviewer) ||
+      (body.status === 'assigned' && !existing.confirmed_by_supervisor);
+    if (
+      actorIsSupervisor &&
+      wantsReassignOrConfirm &&
+      (this.isSelfSupervision(role, existing) ||
+        (this.isAppointedSupervisor(role) &&
+          (body.assignee === role || body.reviewer === role)))
+    ) {
+      return errorResponse(
+        'Appointed supervisors cannot confirm/reassign their own proposed/assigned/review cards or assign a seat to themselves; another supervisor or the root must decide',
+        403,
+        'SELF_SUPERVISION_FORBIDDEN'
+      );
+    }
+
+    // T-012 a: appointed supervisors may ONLY create tasks, confirm
+    // tasks, and assign assignee/reviewer (plus act as a member on
+    // cards they execute/review, and edit their own unconfirmed
+    // drafts). Scope edits, disposition transitions (done/blocked/
+    // expired/proposed on others' cards) and notes on others' cards
+    // are root-only management powers.
+    if (this.isAppointedSupervisor(role)) {
+      const memberSeat = existing.assignee === role || existing.reviewer === role;
+      const ownDraft = existing.proposed_by === role && !existing.confirmed_by_supervisor;
+      const scopeEdit =
+        (body.title !== undefined && (body.title.trim() || existing.title) !== existing.title) ||
+        (body.description !== undefined && body.description.trim() !== existing.description) ||
+        (body.forbidden !== undefined && body.forbidden.trim() !== existing.forbidden) ||
+        (body.deliverable !== undefined && body.deliverable.trim() !== existing.deliverable);
+      const seatChange =
+        (body.assignee !== undefined && body.assignee !== existing.assignee) ||
+        (body.reviewer !== undefined && body.reviewer !== existing.reviewer);
+      const confirmAction =
+        body.status === 'assigned' &&
+        (!existing.confirmed_by_supervisor || existing.status === 'expired');
+      const statusChange = Boolean(body.status && body.status !== existing.status);
+      const noteChange =
+        body.progress_note !== undefined &&
+        body.progress_note.trim() !== existing.progress_note;
+      const rootOnly = (what: string) =>
+        errorResponse(
+          `Appointed supervisors may only create tasks, confirm tasks, and assign assignee/reviewer; ${what} is reserved to the root supervisor`,
+          403,
+          'ROOT_SUPERVISOR_ONLY'
+        );
+      if (scopeEdit && !ownDraft) return rootOnly('editing task scope');
+      if (statusChange && !confirmAction) {
+        if (!memberSeat) return rootOnly('changing task status/disposition');
+        // Acting as a member on their own seat: same transitions an
+        // agent may make, never reverting a confirmed assignment.
+        if (['proposed', 'assigned', 'expired'].includes(body.status as string)) {
+          return errorResponse('Agents cannot revert confirmed task assignment', 403, 'FORBIDDEN');
+        }
+        if (
+          existing.assignee !== role &&
+          existing.reviewer === role &&
+          !['done', 'in_progress', 'blocked'].includes(body.status as string)
+        ) {
+          return errorResponse(
+            'Reviewer can only approve (done), request changes (in_progress), or flag blocked',
+            403,
+            'FORBIDDEN'
+          );
+        }
+      }
+      if (noteChange && !seatChange && !confirmAction && !memberSeat && !ownDraft) {
+        return rootOnly('writing progress notes on others’ cards');
+      }
+    }
 
     const agents = this.getAgentRows();
     const nextTitle = body.title !== undefined ? body.title.trim() || existing.title : existing.title;
     const nextDesc = body.description !== undefined ? body.description.trim() : existing.description;
     const nextForbidden = body.forbidden !== undefined ? body.forbidden.trim() : existing.forbidden;
-    const nextAssignee: AgentId =
+    let nextAssignee: AgentId =
       body.assignee && agents[body.assignee] ? body.assignee : existing.assignee;
-    const nextReviewer = body.reviewer !== undefined ? body.reviewer : existing.reviewer;
+    if (body.assignee !== undefined && body.assignee !== '' && !agents[body.assignee]) {
+      return errorResponse('Task assignee must be a valid room participant', 400, 'INVALID_ASSIGNEE');
+    }
+    if (nextAssignee !== existing.assignee && !this.canTakeTasks(nextAssignee)) {
+      return errorResponse(
+        'Discuss-only external agents cannot be task assignees; the supervisor must promote them to trusted first',
+        403,
+        'EXTERNAL_ASSIGNEE_FORBIDDEN'
+      );
+    }
+    if (body.reviewer && body.reviewer !== 'supervisor' && !agents[body.reviewer]) {
+      return errorResponse('Task reviewer must be a valid room participant', 400, 'INVALID_REVIEWER');
+    }
+    // Reviewer seat: a supervisor may newly assign ANY member as
+    // reviewer, including an ordinary/demoted member (reviewer role).
+    // An existing reviewer is never auto-replaced (T-011 B). The one
+    // invalid legacy pair — reviewer == assignee, or a reviewer who no
+    // longer exists — is parked empty awaiting a supervisor decision,
+    // publicly recorded, when nobody is explicitly re-setting it.
+    let reviewerParked: { previous_reviewer: string; reason: string } | null = null;
+    let nextReviewer =
+      body.reviewer !== undefined ? body.reviewer : existing.reviewer;
+    if (nextReviewer && nextAssignee && nextReviewer === nextAssignee) {
+      if (body.reviewer !== undefined || body.assignee !== undefined) {
+        return errorResponse(
+          'Reviewer cannot be the same member as the assignee; self-review is not allowed',
+          403,
+          'SELF_REVIEW_FORBIDDEN'
+        );
+      }
+      reviewerParked = { previous_reviewer: existing.reviewer || nextAssignee, reason: 'self_review' };
+      nextReviewer = null;
+    } else if (
+      body.reviewer === undefined &&
+      existing.reviewer &&
+      existing.reviewer !== 'supervisor' &&
+      !agents[existing.reviewer]
+    ) {
+      reviewerParked = { previous_reviewer: existing.reviewer, reason: 'unknown_reviewer' };
+      nextReviewer = null;
+    }
+    // Reviewer requesting changes on a card whose assignee can no longer
+    // take tasks (demoted ordinary member, or already unassigned) must
+    // not bounce the card back into execution as a zombie: park it
+    // blocked, unassigned and un-confirmed, for supervisor disposition.
+    const reviewerReturnToDemoted =
+      !actorIsSupervisor &&
+      existing.status === 'review' &&
+      body.status === 'in_progress' &&
+      !this.canTakeTasks(existing.assignee);
+    if (reviewerReturnToDemoted) {
+      nextAssignee = '';
+    }
+    // Confirming/dispatching a single card (status -> assigned/in_progress)
+    // must obey the same trust gate as bulk confirm, e.g. after a
+    // downgrade — an ordinary or unassigned card cannot re-enter
+    // execution until a supervisor reassigns it to a task-capable member.
+    if (
+      (body.status === 'assigned' || body.status === 'in_progress') &&
+      !reviewerReturnToDemoted &&
+      !this.canTakeTasks(nextAssignee)
+    ) {
+      return errorResponse(
+        'Discuss-only external agents cannot be dispatched tasks; the supervisor must promote them to trusted first',
+        403,
+        'EXTERNAL_ASSIGNEE_FORBIDDEN'
+      );
+    }
     const nextDeliverable =
       body.deliverable !== undefined ? body.deliverable.trim() : existing.deliverable;
-    const nextNote =
+    let nextNote =
       body.progress_note !== undefined ? body.progress_note.trim() : existing.progress_note;
+    if (reviewerReturnToDemoted) {
+      nextNote =
+        `${nextNote ? `${nextNote}\n` : ''}` +
+        `[降級處置] 複核退回時原負責人已是普通成員（只保留複核角色），此卡解除執行歸屬並公開停放轉為卡關，` +
+        `等待監督者處置：改派／凍結（保持卡關）／完成／刪除。未決任務不會回到被降級者手上。`;
+    }
+    if (reviewerParked) {
+      nextNote =
+        `${nextNote ? `${nextNote}\n` : ''}` +
+        `[待監督者決定] 原複核人 ${reviewerParked.previous_reviewer} 不可繼續複核此卡（${
+          reviewerParked.reason === 'self_review'
+            ? '原複核人與負責人相同，不可自複核'
+            : '原複核人已不在成員名單'
+        }），複核歸屬已解除並公開停放，未自動更換；等待監督者決定複核人。`;
+    }
+    // Supervisor reassignment is recorded on the card itself (public),
+    // not only in audit.
+    const supervisorReassigned =
+      actorIsSupervisor &&
+      (nextAssignee !== existing.assignee || nextReviewer !== existing.reviewer);
+    if (supervisorReassigned) {
+      nextNote =
+        `${nextNote ? `${nextNote}\n` : ''}` +
+        `[監督者改派] ${this.supervisorActorName(role)}決定：負責人 ${existing.assignee || '（待改派）'} → ${nextAssignee || '（待改派）'}；` +
+        `複核人 ${existing.reviewer || '（待指派）'} → ${nextReviewer || '（待指派）'}。紀錄見 audit。`;
+    }
 
     const scopeFieldsModified =
       nextTitle !== existing.title ||
@@ -2207,11 +2890,19 @@ export class WarRoomDO extends DurableObject<Env> {
       nextForbidden !== existing.forbidden ||
       nextDeliverable !== existing.deliverable ||
       nextAssignee !== existing.assignee;
+    // The demotion unassignment above is system-imposed, not an agent
+    // scope edit; every other scope field stays hard-locked for agents.
+    const agentScopeFieldsModified =
+      nextTitle !== existing.title ||
+      nextDesc !== existing.description ||
+      nextForbidden !== existing.forbidden ||
+      nextDeliverable !== existing.deliverable ||
+      (!reviewerReturnToDemoted && nextAssignee !== existing.assignee);
 
     // P1-1 Hard Lock: Agents can NEVER mutate scope fields on a confirmed task!
-    if (role !== 'supervisor') {
+    if (!actorIsSupervisor) {
       if (existing.confirmed_by_supervisor) {
-        if (scopeFieldsModified || (body.reviewer !== undefined && body.reviewer !== existing.reviewer)) {
+        if (agentScopeFieldsModified) {
           return errorResponse(
             'Confirmed task scope is locked (scope_hash protected); agents may only update status and progress_note.',
             403,
@@ -2256,6 +2947,19 @@ export class WarRoomDO extends DurableObject<Env> {
     ];
     let nextStatus: TaskStatus =
       body.status && validStatuses.includes(body.status) ? body.status : existing.status;
+    if (reviewerReturnToDemoted) nextStatus = 'blocked';
+    if (reviewerParked && existing.status === 'review' && body.status === undefined) {
+      nextStatus = 'blocked';
+    }
+    // Submitting for review with no reviewer parks the reviewer seat
+    // publicly; the supervisor assigns a reviewer (nobody auto-fills).
+    const reviewWithoutReviewer =
+      nextStatus === 'review' && existing.status !== 'review' && !nextReviewer;
+    if (reviewWithoutReviewer) {
+      nextNote =
+        `${nextNote ? `${nextNote}\n` : ''}` +
+        `[待監督者決定] 此卡已送交複核但尚無複核人，複核歸屬公開停放，未自動更換；等待監督者指派複核人。`;
+    }
 
     const nextScopeHash = await computeTaskScopeHash({
       title: nextTitle,
@@ -2274,13 +2978,17 @@ export class WarRoomDO extends DurableObject<Env> {
     let nextLeaseExpiresAt = existing.lease_expires_at;
     let scopeInvalidated = false;
 
-    if (role === 'supervisor' && existing.confirmed_by_supervisor && scopeFieldsModified) {
+    if (reviewerReturnToDemoted) {
+      nextConfirmed = 0;
+      nextConfirmedScopeHash = null;
+      nextLeaseExpiresAt = null;
+    } else if (actorIsSupervisor && existing.confirmed_by_supervisor && scopeFieldsModified) {
       nextConfirmed = 0;
       nextConfirmedScopeHash = null;
       nextStatus = 'proposed';
       nextLeaseExpiresAt = null;
       scopeInvalidated = true;
-    } else if (role === 'supervisor' && nextStatus === 'assigned' && !existing.confirmed_by_supervisor) {
+    } else if (actorIsSupervisor && nextStatus === 'assigned' && !existing.confirmed_by_supervisor) {
       nextConfirmed = 1;
       nextConfirmedScopeHash = nextScopeHash;
       nextLeaseExpiresAt = now + meta.lease_minutes * 60_000;
@@ -2290,9 +2998,19 @@ export class WarRoomDO extends DurableObject<Env> {
       nextLeaseExpiresAt = now + meta.lease_minutes * 60_000;
     }
 
+    // Awaiting-supervisor flag: set when a seat is parked; cleared when
+    // a supervisor has filled both seats (or closed the card).
+    let nextAwaiting = existing.awaiting_supervisor_disposition ? 1 : 0;
+    if (reviewerParked || reviewerReturnToDemoted || reviewWithoutReviewer) nextAwaiting = 1;
+    if (nextStatus === 'done' || nextStatus === 'expired') nextAwaiting = 0;
+    else if (actorIsSupervisor && nextAssignee && nextReviewer) nextAwaiting = 0;
+    else if (!nextAssignee || !nextReviewer) {
+      if (existing.awaiting_supervisor_disposition) nextAwaiting = 1;
+    }
+
     this.sql.exec(
       `UPDATE tasks SET
-        title = ?, description = ?, forbidden = ?, assignee = ?, reviewer = ?, status = ?,
+        title = ?, description = ?, forbidden = ?, assignee = ?, reviewer = ?, reviewer_suggested = ?, awaiting_supervisor = ?, status = ?,
         confirmed_by_supervisor = ?, scope_hash = ?, confirmed_scope_hash = ?, lease_expires_at = ?,
         deliverable = ?, progress_note = ?, updated_at = ?
        WHERE id = ?`,
@@ -2301,6 +3019,15 @@ export class WarRoomDO extends DurableObject<Env> {
       nextForbidden,
       nextAssignee,
       nextReviewer,
+      // Explicit reviewer setting (or parking) ends the suggestion;
+      // confirming the card is the supervisor's decision too.
+      body.reviewer !== undefined || reviewerParked || !nextReviewer ||
+      (actorIsSupervisor && nextStatus === 'assigned' && !existing.confirmed_by_supervisor)
+        ? 0
+        : existing.reviewer_is_suggestion
+          ? 1
+          : 0,
+      nextAwaiting,
       nextStatus,
       nextConfirmed,
       nextScopeHash,
@@ -2316,9 +3043,26 @@ export class WarRoomDO extends DurableObject<Env> {
     const topicTasks = this.getTasks(topicRow.id);
     this.broadcast('tasks', { topic_id: topicRow.id, tasks: topicTasks });
     await this.scheduleNextLeaseAlarm();
+    if (reviewerParked) {
+      this.recordAudit('system', 'reviewer_parked_awaiting_supervisor', taskId, {
+        previous_reviewer: reviewerParked.previous_reviewer,
+        new_reviewer: null,
+        reason: reviewerParked.reason,
+        source: 'task_update',
+      });
+    }
+    if (supervisorReassigned) {
+      this.recordAudit(role, 'task_reassigned_by_supervisor', taskId, {
+        previous_assignee: existing.assignee,
+        new_assignee: nextAssignee,
+        previous_reviewer: existing.reviewer,
+        new_reviewer: nextReviewer,
+        actor_level: this.isRootSupervisor(role) ? 'root_supervisor' : 'supervisor',
+      });
+    }
 
     if (scopeInvalidated) {
-      this.recordAudit('supervisor', 'scope_changed_confirmation_invalidated', taskId, {
+      this.recordAudit(role, 'scope_changed_confirmation_invalidated', taskId, {
         old_scope_hash: existing.scope_hash,
         new_scope_hash: nextScopeHash,
       });
@@ -2345,15 +3089,48 @@ export class WarRoomDO extends DurableObject<Env> {
       });
     }
 
-    if (role !== 'supervisor') {
+    if (!actorIsSupervisor) {
       const hasActive = this.getTasks('all').some(
         (t) => t.assignee === role && (t.status === 'assigned' || t.status === 'in_progress')
       );
       this.touchAgentPresence(role, { state: hasActive ? 'working' : 'idle', forcePersist: true });
     }
 
-    if (nextStatus !== existing.status) {
-      const assigneeName = agents[updated.assignee]?.name || updated.assignee;
+    if (supervisorReassigned) {
+      this.postSystem(
+        `🔀 監督者改派：任務 ${updated.id}「${updated.title}」負責人 ${existing.assignee || '（待改派）'} → ${nextAssignee || '（待改派）'}；` +
+          `複核人 ${existing.reviewer || '（待指派）'} → ${nextReviewer || '（待指派）'}（由 ${this.supervisorActorName(role)} 決定，紀錄見卡片備註與 audit）。`,
+        { task_id: updated.id },
+        topicRow.id
+      );
+    }
+
+    if (reviewerReturnToDemoted) {
+      this.recordAudit('system', 'task_unassigned_on_demotion', taskId, {
+        member_id: existing.assignee,
+        previous_status: existing.status,
+        previous_assignee: existing.assignee,
+        previous_reviewer: existing.reviewer,
+        roles: ['執行'],
+        disposition_options: ['reassign', 'freeze', 'complete', 'delete'],
+      });
+      this.postSystem(
+        `⚠️ 監督者：任務 ${updated.id}「${updated.title}」複核退回時，原負責人已是普通成員（只保留複核角色），` +
+          `此卡已解除執行歸屬並公開停放轉為卡關，等待你處置，未決任務不會回到被降級者手上。下一步選項：` +
+          `1) 改派——開啟任務卡「編輯／改派」換負責人，改派後重新確認派單；` +
+          `2) 凍結——保持卡關不動；3) 完成——開啟任務卡按「驗收完成」；4) 刪除——開啟任務卡按「刪除」。`,
+        { demoted_member_id: existing.assignee, affected_task_ids: [updated.id] },
+        topicRow.id
+      );
+    } else if (reviewWithoutReviewer) {
+      this.postSystem(
+        `⚠️ 監督者：任務 ${updated.id}「${updated.title}」已送交複核但尚無複核人，` +
+          `複核歸屬公開停放、未自動更換，等待你指派複核人（可指派普通成員複核）。`,
+        { task_id: updated.id },
+        topicRow.id
+      );
+    } else if (nextStatus !== existing.status) {
+      const assigneeName = agents[updated.assignee]?.name || updated.assignee || '待改派';
       if (nextStatus === 'blocked') {
         this.postSystem(
           `⚠️ 任務 ${updated.id}「${updated.title}」回報卡關（${assigneeName}）：${updated.progress_note || '未附說明'}`,
@@ -2390,23 +3167,60 @@ export class WarRoomDO extends DurableObject<Env> {
     });
   }
 
-  private handleDeleteTask(taskId: string, role: AuthRole): Response {
-    if (role !== 'supervisor') return errorResponse('Only supervisor can delete tasks', 403, 'FORBIDDEN');
+  private async handleDeleteTask(
+    request: Request,
+    taskId: string,
+    role: AuthRole
+  ): Promise<Response> {
     const existing = this.getTaskById(taskId);
     if (!existing) return errorResponse(`Task ${taskId} not found`, 404, 'NOT_FOUND');
+    if (this.isSelfSupervision(role, existing)) {
+      return errorResponse(
+        'Appointed supervisors cannot delete their own proposed/assigned/review cards; another supervisor or the root must decide',
+        403,
+        'SELF_SUPERVISION_FORBIDDEN'
+      );
+    }
+    // T-012 a: deleting tasks is a root-only management power.
+    if (!this.isRootSupervisor(role)) {
+      return errorResponse(
+        'Only the root supervisor can delete tasks; appointed supervisors may only create, confirm, and assign',
+        403,
+        'ROOT_SUPERVISOR_ONLY'
+      );
+    }
+    const body = (await request.json().catch(() => null)) as { reason?: string } | null;
+    const reason = (body?.reason || '').trim();
+    if (!reason) {
+      return errorResponse(
+        'Deleting a task requires a reason, recorded in the audit tombstone',
+        400,
+        'DELETE_REASON_REQUIRED'
+      );
+    }
 
     this.sql.exec(`DELETE FROM tasks WHERE id = ?`, taskId);
-    this.recordAudit('supervisor', 'task_deleted', taskId, {
-      title: existing.title,
-      topic_id: existing.topic_id,
+    // Tombstone: full pre-delete snapshot + reason, so public progress
+    // cannot be erased without a trace (audit is public read-only).
+    this.recordAudit(role, 'task_deleted', taskId, {
+      reason,
+      actor_level: this.isRootSupervisor(role) ? 'root_supervisor' : 'supervisor',
+      snapshot: existing,
     });
+    this.postSystem(
+      `🗑️ ${this.supervisorActorName(role)}刪除了任務 ${taskId}「${existing.title}」` +
+        `（原狀態 ${existing.status}、負責 ${existing.assignee || '待改派'}、複核 ${existing.reviewer || '待指派'}）。` +
+        `刪除理由：${reason}。刪除前進度快照保留在 audit。`,
+      { task_id: taskId },
+      existing.topic_id
+    );
     const tasks = this.getTasks(existing.topic_id);
     this.broadcast('tasks', { topic_id: existing.topic_id, tasks });
     this.broadcast('room_state', this.buildRoomState());
     return jsonResponse({ ok: true, deleted: taskId, tasks });
   }
 
-  private async handleConfirmTasks(requestedTopicId?: string): Promise<Response> {
+  private async handleConfirmTasks(requestedTopicId?: string, actor: AuthRole = 'supervisor'): Promise<Response> {
     const topicRow = this.resolveTopicRow(requestedTopicId);
     const tasks = this.getTasks(topicRow.id);
     const proposed = tasks.filter((t) => t.status === 'proposed');
@@ -2415,6 +3229,22 @@ export class WarRoomDO extends DurableObject<Env> {
         '目前沒有待確認的分工草案，請先新增或請與會者提出草案。',
         400,
         'NO_PROPOSED_TASKS'
+      );
+    }
+
+    const selfCards = proposed.filter((t) => this.isSelfSupervision(actor, t));
+    if (selfCards.length > 0) {
+      return errorResponse(
+        `Appointed supervisors cannot confirm their own proposed/assigned/review cards (${selfCards.map((t) => t.id).join(', ')}); another supervisor or the root must decide`,
+        403,
+        'SELF_SUPERVISION_FORBIDDEN'
+      );
+    }
+    if (proposed.some((t) => !this.canTakeTasks(t.assignee))) {
+      return errorResponse(
+        '草案中有僅討論的外部成員被指派執行任務；請先由監督者升級為信任成員、改派給可接任務的成員，或刪除該草案。',
+        403,
+        'EXTERNAL_ASSIGNEE_FORBIDDEN'
       );
     }
 
@@ -2430,6 +3260,13 @@ export class WarRoomDO extends DurableObject<Env> {
     const now = Date.now();
     const leaseExpiresAt = now + meta.lease_minutes * 60_000;
 
+    // T-011 B: bulk confirm never auto-replaces a reviewer. A self-review
+    // or unknown reviewer seat is parked empty, publicly awaiting the
+    // supervisor; an ordinary-member reviewer named on the draft is kept,
+    // because the supervisor confirming the draft IS the supervisor's
+    // decision to newly assign that review.
+    const reviewerParkedList: string[] = [];
+    const agentsNow = this.getAgentRows();
     for (const t of proposed) {
       const hash = await computeTaskScopeHash({
         title: t.title,
@@ -2438,24 +3275,58 @@ export class WarRoomDO extends DurableObject<Env> {
         deliverable: t.deliverable,
         assignee: t.assignee,
       });
+      const reviewerParked =
+        Boolean(t.reviewer) &&
+        (t.reviewer === t.assignee ||
+          (t.reviewer !== 'supervisor' && !agentsNow[t.reviewer as string]));
+      const nextReviewer = reviewerParked ? null : t.reviewer;
+      const parkReason =
+        t.reviewer === t.assignee ? 'self_review' : 'unknown_reviewer';
+      const nextNote = reviewerParked
+        ? `${t.progress_note ? `${t.progress_note}\n` : ''}` +
+          `[待監督者決定] 草案原複核人 ${t.reviewer} 不可複核此卡（${
+            parkReason === 'self_review'
+              ? '原複核人與負責人相同，不可自複核'
+              : '原複核人已不在成員名單'
+          }），複核歸屬已解除並公開停放，未自動更換；等待監督者決定複核人。`
+        : t.progress_note;
       this.sql.exec(
         `UPDATE tasks SET
           status = 'assigned',
+          reviewer = ?,
+          reviewer_suggested = 0,
+          awaiting_supervisor = ?,
           confirmed_by_supervisor = 1,
           scope_hash = ?,
           confirmed_scope_hash = ?,
           lease_expires_at = ?,
+          progress_note = ?,
           updated_at = ?
          WHERE id = ?`,
+        nextReviewer,
+        reviewerParked || !nextReviewer ? 1 : 0,
         hash,
         hash,
         leaseExpiresAt,
+        nextNote,
         now,
         t.id
       );
-      this.recordAudit('supervisor', 'task_confirmed_dispatched', t.id, {
+      if (reviewerParked) {
+        reviewerParkedList.push(`${t.id}：原複核人 ${t.reviewer} 已解除停放`);
+        this.recordAudit('system', 'reviewer_parked_awaiting_supervisor', t.id, {
+          previous_reviewer: t.reviewer,
+          new_reviewer: null,
+          reason: parkReason,
+          source: 'bulk_confirm',
+        });
+      }
+      this.recordAudit(actor, 'task_confirmed_dispatched', t.id, {
         topic_id: topicRow.id,
         assignee: t.assignee,
+        reviewer: nextReviewer,
+        reviewer_was_suggestion: t.reviewer_is_suggestion,
+        previous_reviewer: reviewerParked ? t.reviewer : undefined,
         scope_hash: hash,
         lease_expires_at: leaseExpiresAt,
       });
@@ -2485,8 +3356,20 @@ export class WarRoomDO extends DurableObject<Env> {
 
     await this.scheduleNextLeaseAlarm();
     this.broadcast('tasks', { topic_id: topicRow.id, tasks: updatedTasks });
+    const reviewerSummary = proposed
+      .map((t) => {
+        const after = updatedTasks.find((u) => u.id === t.id);
+        const rev = after?.reviewer
+          ? agents[after.reviewer]?.name || after.reviewer
+          : '待指派（停放）';
+        return `${t.id} 複核：${rev}${t.reviewer_is_suggestion ? '（原為系統建議，確認即監督者決定）' : ''}`;
+      })
+      .join('；');
     this.postSystem(
-      `✅ ${meta.supervisor_name || '監督者'}已確認並鎖定 ${proposed.length} 項分工範圍（${summaryText}，租約 ${meta.lease_minutes} 分鐘），正式進入平行執行！`,
+      `✅ ${this.supervisorActorName(actor)}已確認並鎖定 ${proposed.length} 項分工範圍（${summaryText}，租約 ${meta.lease_minutes} 分鐘），正式進入平行執行！${reviewerSummary}。` +
+        (reviewerParkedList.length > 0
+          ? ` 以下複核歸屬已解除並公開停放、未自動更換，等待監督者決定複核人（紀錄見 audit 與卡片備註）：${reviewerParkedList.join('、')}。`
+          : ''),
       { confirmed_ids: proposed.map((t) => t.id) },
       topicRow.id
     );
@@ -2499,10 +3382,10 @@ export class WarRoomDO extends DurableObject<Env> {
     });
   }
 
-  private handlePause(requestedTopicId?: string): Response {
+  private handlePause(requestedTopicId?: string, actor: AuthRole = 'supervisor'): Response {
     const topicRow = this.resolveTopicRow(requestedTopicId);
     this.updateTopicState(topicRow.id, { phase: 'PAUSED', next_speaker: null });
-    this.recordAudit('supervisor', 'room_paused', null, { topic_id: topicRow.id });
+    this.recordAudit(actor, 'room_paused', null, { topic_id: topicRow.id });
     this.postSystem(
       '🛑 監督者已暫停本議題運作，所有與會代理均進入靜止待命。',
       undefined,
@@ -2511,7 +3394,7 @@ export class WarRoomDO extends DurableObject<Env> {
     return jsonResponse({ ok: true, room: this.buildRoomState(topicRow.id) });
   }
 
-  private handleResume(speaker?: AgentId, requestedTopicId?: string): Response {
+  private handleResume(speaker?: AgentId, requestedTopicId?: string, actor: AuthRole = 'supervisor'): Response {
     const meta = this.getMetaRow();
     const topicRow = this.resolveTopicRow(requestedTopicId);
     const enabledIds = this.getEnabledAgentIds();
@@ -2523,14 +3406,14 @@ export class WarRoomDO extends DurableObject<Env> {
 
     if (hasConfirmedActive) {
       this.updateTopicState(topicRow.id, { phase: 'EXECUTING', next_speaker: null });
-      this.recordAudit('supervisor', 'room_resumed', null, {
+      this.recordAudit(actor, 'room_resumed', null, {
         topic_id: topicRow.id,
         phase: 'EXECUTING',
       });
       this.postSystem('▶ 監督者已恢復運作，回到「平行執行」階段。', undefined, topicRow.id);
     } else if (meta.mode === 'dispatch_only' || !nextSpeaker) {
       this.updateTopicState(topicRow.id, { phase: 'IDLE', next_speaker: null });
-      this.recordAudit('supervisor', 'room_resumed', null, { topic_id: topicRow.id, phase: 'IDLE' });
+      this.recordAudit(actor, 'room_resumed', null, { topic_id: topicRow.id, phase: 'IDLE' });
       this.postSystem('▶ 監督者已恢復戰情室（待機中）。', undefined, topicRow.id);
     } else {
       const nextMax =
@@ -2545,7 +3428,7 @@ export class WarRoomDO extends DurableObject<Env> {
         consecutive_passes: 0,
       });
       const agents = this.getAgentRows();
-      this.recordAudit('supervisor', 'room_resumed', null, {
+      this.recordAudit(actor, 'room_resumed', null, {
         topic_id: topicRow.id,
         phase: 'DISCUSSING',
         speaker: nextSpeaker,
@@ -2559,7 +3442,7 @@ export class WarRoomDO extends DurableObject<Env> {
     return jsonResponse({ ok: true, room: this.buildRoomState(topicRow.id) });
   }
 
-  private handleExtendTurns(extra: number, requestedTopicId?: string): Response {
+  private handleExtendTurns(extra: number, requestedTopicId?: string, actor: AuthRole = 'supervisor'): Response {
     const meta = this.getMetaRow();
     const topicRow = this.resolveTopicRow(requestedTopicId);
     if (meta.mode === 'dispatch_only') {
@@ -2583,7 +3466,7 @@ export class WarRoomDO extends DurableObject<Env> {
     return jsonResponse({ ok: true, room: this.buildRoomState(topicRow.id) });
   }
 
-  private async handleCreateTopic(request: Request): Promise<Response> {
+  private async handleCreateTopic(request: Request, actor: AuthRole = 'supervisor'): Promise<Response> {
     const body = (await request.json().catch(() => ({}))) as {
       title?: string;
       topic?: string;
@@ -2608,7 +3491,7 @@ export class WarRoomDO extends DurableObject<Env> {
     );
 
     this.updateRoomMeta({ active_topic_id: topicId });
-    this.recordAudit('supervisor', 'topic_created', null, { topic_id: topicId, title });
+    this.recordAudit(actor, 'topic_created', null, { topic_id: topicId, title });
     this.postSystem(`🧭 已建立獨立議題分頁：「${title}」`, undefined, topicId);
 
     const room = this.buildRoomState(topicId);
@@ -2626,7 +3509,7 @@ export class WarRoomDO extends DurableObject<Env> {
     );
   }
 
-  private async handleUpdateTopic(topicId: string, request: Request): Promise<Response> {
+  private async handleUpdateTopic(topicId: string, request: Request, actor: AuthRole = 'supervisor'): Promise<Response> {
     const existing = this.getTopicRow(topicId);
     if (!existing) return errorResponse(`Topic ${topicId} not found`, 404, 'NOT_FOUND');
 
@@ -2805,10 +3688,6 @@ export class WarRoomDO extends DurableObject<Env> {
 
     const status: SecurityStatus = {
       supervisor_token_configured: isUsableSecret(this.env.SUPERVISOR_TOKEN),
-      supervisor_token_fingerprint: this.envFingerprints.supervisor,
-      supervisor_token_length: isUsableSecret(this.env.SUPERVISOR_TOKEN)
-        ? this.env.SUPERVISOR_TOKEN.trim().length
-        : 0,
       cf_access_enabled: Boolean(
         this.env.CF_ACCESS_TEAM_DOMAIN?.trim() &&
           this.env.CF_ACCESS_AUD?.trim() &&
@@ -2816,14 +3695,8 @@ export class WarRoomDO extends DurableObject<Env> {
       ),
       allowed_rooms: allowedRooms,
       env_fallbacks: {
-        muse_a: {
-          configured: isUsableSecret(this.env.MUSE_A_TOKEN),
-          fingerprint: this.envFingerprints.muse_a,
-        },
-        muse_b: {
-          configured: isUsableSecret(this.env.MUSE_B_TOKEN),
-          fingerprint: this.envFingerprints.muse_b,
-        },
+        muse_a: { configured: isUsableSecret(this.env.MUSE_A_TOKEN) },
+        muse_b: { configured: isUsableSecret(this.env.MUSE_B_TOKEN) },
       },
       members: agentList.map((row) => {
         const p = this.formatAgentPresence(row, now);
@@ -2833,8 +3706,11 @@ export class WarRoomDO extends DurableObject<Env> {
           role: p.role,
           color: p.color,
           enabled: p.enabled,
+          kind: p.kind,
+          trusted: p.trusted,
+          appointed_supervisor: p.appointed_supervisor,
+          permission_level: p.permission_level,
           token_source: p.token_source,
-          token_fingerprint: p.token_fingerprint,
           token_updated_at: p.token_updated_at,
           last_seen_at: p.last_seen_at,
           state: p.state,
@@ -2871,6 +3747,8 @@ export class WarRoomDO extends DurableObject<Env> {
       role?: string;
       color?: AgentColor;
       custom_token?: string;
+      kind?: string;
+      enabled?: boolean;
     } | null;
 
     if (!body || !body.name?.trim()) {
@@ -2891,8 +3769,7 @@ export class WarRoomDO extends DurableObject<Env> {
     } else {
       let idx = existingList.length + 1;
       while (true) {
-        const letter = idx <= 26 ? String.fromCharCode(96 + idx) : String(idx);
-        const candidate = `muse_${letter}`;
+        const candidate = `agent_${idx}`;
         if (!existingList.some((a) => a.id === candidate)) {
           id = candidate;
           break;
@@ -2923,31 +3800,40 @@ export class WarRoomDO extends DurableObject<Env> {
     }
 
     const tokenHash = await sha256Hex(plainToken);
-    const tokenFingerprint = fingerprintFromHash(tokenHash);
     const color = normalizeAgentColor(body.color, existingList.length);
     const maxSort = existingList.reduce((acc, a) => Math.max(acc, a.sort_order), 0);
     const now = Date.now();
 
+    // New registry members start disabled (enabled=false) so an external
+    // adapter can be wired and verified before it can speak or be woken;
+    // the supervisor enables it explicitly from the members page. An
+    // explicit enabled:true in the request is the only override. Trust
+    // always starts at discuss-only (trusted=0): promotion is a separate
+    // explicit supervisor action, never a creation-time field.
+    const kind = body.kind === 'builtin' ? 'builtin' : 'external';
+    const startEnabled = body.enabled === true ? 1 : 0;
     this.sql.exec(
       `INSERT INTO agents (
         id, name, role, color, enabled, state, last_seen_at, cursor_msg_id, handled_turn_seq,
-        token_hash, token_fingerprint, token_updated_at, sort_order
-      ) VALUES (?, ?, ?, ?, 1, 'offline', NULL, 0, 0, ?, ?, ?, ?)`,
+                token_hash, token_updated_at, sort_order, kind, trusted
+      ) VALUES (?, ?, ?, ?, ?, 'offline', NULL, 0, 0, ?, ?, ?, ?, 0)`,
       id,
       body.name.trim().slice(0, 32),
       (body.role || '協作與會者').trim().slice(0, 64),
       color,
+      startEnabled,
       tokenHash,
-      tokenFingerprint,
       now,
-      maxSort + 1
+      maxSort + 1,
+      kind
     );
 
     this.recordAudit('supervisor', 'member_created', null, {
       member_id: id,
       name: body.name.trim(),
+      kind,
+      enabled: startEnabled === 1,
       color,
-      token_fingerprint: tokenFingerprint,
     });
 
     const room = this.buildRoomState();
@@ -2958,14 +3844,13 @@ export class WarRoomDO extends DurableObject<Env> {
         ok: true,
         member: room.agents[id],
         one_time_token: plainToken,
-        token_fingerprint: tokenFingerprint,
         room,
       },
       201
     );
   }
 
-  private async handleUpdateMember(memberId: string, request: Request): Promise<Response> {
+  private async handleUpdateMember(memberId: string, request: Request, actor: AuthRole): Promise<Response> {
     const existing = this.getAgentRows()[memberId];
     if (!existing) return errorResponse(`Member ${memberId} not found`, 404, 'NOT_FOUND');
 
@@ -2974,9 +3859,34 @@ export class WarRoomDO extends DurableObject<Env> {
       role?: string;
       color?: AgentColor;
       enabled?: boolean;
+      trusted?: boolean;
+      supervisor_appointed?: boolean;
     } | null;
     if (!body) return errorResponse('Invalid JSON');
 
+    // T-012 a: member administration (trust/level/enable/appoint) is
+    // root-only. Appointed supervisors may only create/confirm tasks
+    // and assign assignee/reviewer; they cannot modify any member,
+    // including themselves, and can never touch the root supervisor,
+    // who is not a member entry at all.
+    const actorIsRoot = this.isRootSupervisor(actor);
+    if (!actorIsRoot) {
+      return errorResponse(
+        'Only the root supervisor can modify members (trust, level, enable, supervisor appointment)',
+        403,
+        'ROOT_SUPERVISOR_ONLY'
+      );
+    }
+    const wantsAppointChange =
+      typeof body.supervisor_appointed === 'boolean' &&
+      (body.supervisor_appointed ? 1 : 0) !== (existing.supervisor_appointed ?? 0);
+    if (wantsAppointChange && !actorIsRoot) {
+      return errorResponse(
+        'Only the root supervisor can appoint or revoke supervisors',
+        403,
+        'ROOT_SUPERVISOR_ONLY'
+      );
+    }
     const nextName =
       body.name !== undefined ? body.name.trim().slice(0, 32) || existing.name : existing.name;
     const nextRole =
@@ -2985,13 +3895,53 @@ export class WarRoomDO extends DurableObject<Env> {
       body.color !== undefined ? normalizeAgentColor(body.color, existing.sort_order) : existing.color;
     const nextEnabled =
       typeof body.enabled === 'boolean' ? (body.enabled ? 1 : 0) : existing.enabled;
+    // Trust promotion/demotion. This handler is supervisor-only (route
+    // gate), so external members can never promote themselves. Builtin
+    // members are implicitly trusted; the column is only meaningful for
+    // external members.
+    const nextTrusted =
+      typeof body.trusted === 'boolean' ? (body.trusted ? 1 : 0) : existing.trusted ?? 0;
+    const trustChanged = nextTrusted !== (existing.trusted ?? 0);
+    let nextAppointed =
+      typeof body.supervisor_appointed === 'boolean'
+        ? body.supervisor_appointed
+          ? 1
+          : 0
+        : existing.supervisor_appointed ?? 0;
+    // T-012 simplified: demoting trust directly clears BOTH execute
+    // and appointed-supervisor status, back to review/discuss. There
+    // is no suspended seat and no re-activation flow; the root must
+    // appoint them again if they should supervise later.
+    const isDemotion =
+      trustChanged && nextTrusted === 0 && existing.kind !== 'builtin';
+    const supervisorClearedOnDemotion =
+      isDemotion && (existing.supervisor_appointed ?? 0) === 1;
+    if (isDemotion) nextAppointed = 0;
+    const appointChanged =
+      nextAppointed !== (existing.supervisor_appointed ?? 0) &&
+      !supervisorClearedOnDemotion;
+    if (nextAppointed === 1 && nextEnabled !== 1) {
+      return errorResponse(
+        'An appointed supervisor must be an enabled member; enable them first',
+        400,
+        'SUPERVISOR_MUST_BE_ENABLED'
+      );
+    }
+    const nextPermissionLevel: PermissionLevel =
+      nextAppointed === 1 && nextEnabled === 1
+        ? 'supervisor'
+        : existing.kind === 'builtin' || nextTrusted === 1
+          ? 'execute'
+          : 'review';
 
     this.sql.exec(
-      `UPDATE agents SET name = ?, role = ?, color = ?, enabled = ? WHERE id = ?`,
+      `UPDATE agents SET name = ?, role = ?, color = ?, enabled = ?, trusted = ?, supervisor_appointed = ? WHERE id = ?`,
       nextName,
       nextRole,
       nextColor,
       nextEnabled,
+      nextTrusted,
+      nextAppointed,
       memberId
     );
 
@@ -3004,15 +3954,89 @@ export class WarRoomDO extends DurableObject<Env> {
       this.closeMemberSockets(memberId, 'Member disabled');
     }
 
-    this.recordAudit('supervisor', 'member_updated', null, {
+    this.recordAudit(actor, 'member_updated', null, {
       member_id: memberId,
       name: nextName,
       enabled: nextEnabled === 1,
+      trusted: nextTrusted === 1,
+      appointed_supervisor: nextAppointed === 1,
+      permission_level: nextPermissionLevel,
     });
+    if (appointChanged) {
+      this.recordAudit(
+        actor,
+        nextAppointed === 1 ? 'member_appointed_supervisor' : 'member_revoked_supervisor',
+        null,
+        {
+          member_id: memberId,
+          name: nextName,
+          appointed_by: actor,
+          returned_permission_level: nextPermissionLevel,
+        }
+      );
+      this.postSystem(
+        nextAppointed === 1
+          ? `👑 原始監督者已指派「${nextName}」為監督者：只能新增任務、確認任務、指派執行者與複核人；` +
+              `等級／信任升降與其他管理權限須原始監督者同意，也不能動原始監督者。`
+          : `👑 原始監督者已撤銷「${nextName}」的監督者身分，回到先前的信任等級（${nextPermissionLevel === 'execute' ? '執行' : '複核跟討論'}）。`
+      );
+    }
+    // Demotion of a trusted external member triggers task disposition
+    // (T-010): unassign execution/review cards and notify the supervisor.
+    // Builtin members are implicitly trusted, so toggling their column
+    // never demotes them and never touches their cards.
+    const demotedTasks = isDemotion
+      ? await this.handleMemberDemotion(memberId, nextName, actor)
+      : null;
+
+    // T-012 simplified: the appointed seat was cleared above with the
+    // trust demotion; announce it publicly with audit.
+    const supervisorWarning = supervisorClearedOnDemotion
+      ? `「${nextName}」已降回普通成員，執行與指派監督者身分已直接清除，退回複核跟討論層；` +
+        `之後須由原始監督者重新指派，才會再成為監督者。`
+      : null;
+    if (supervisorClearedOnDemotion) {
+      this.recordAudit(actor, 'member_supervisor_cleared_on_demotion', null, {
+        member_id: memberId,
+        name: nextName,
+        reason: 'trust_demoted',
+        warning: supervisorWarning,
+        returned_permission_level: nextPermissionLevel,
+      });
+      this.postSystem(`👑 監督者身分已清除：${supervisorWarning}`);
+    }
+    if (trustChanged) {
+      this.recordAudit(
+        actor,
+        nextTrusted === 1 ? 'member_promoted_trusted' : 'member_demoted_discuss_only',
+        null,
+        {
+          member_id: memberId,
+          kind: existing.kind,
+          ...(demotedTasks
+            ? { affected_task_ids: demotedTasks.map((t) => t.id) }
+            : {}),
+        }
+      );
+    }
 
     const room = this.buildRoomState();
     this.broadcast('room_state', room);
-    return jsonResponse({ ok: true, member: room.agents[memberId], room });
+    return jsonResponse({
+      ok: true,
+      member: room.agents[memberId],
+      room,
+      ...(demotedTasks
+        ? {
+            demotion: {
+              affected_tasks: demotedTasks,
+              disposition_options: ['reassign', 'freeze', 'complete', 'delete'],
+              supervisor_warning: supervisorWarning,
+              supervisor_cleared: supervisorClearedOnDemotion,
+            },
+          }
+        : {}),
+    });
   }
 
   private async handleRotateMemberToken(memberId: string, request: Request): Promise<Response> {
@@ -3048,7 +4072,6 @@ export class WarRoomDO extends DurableObject<Env> {
       return jsonResponse({
         ok: true,
         mode: 'reset_env',
-        token_fingerprint: this.getEnvFallbackFingerprint(memberId),
         room,
       });
     }
@@ -3071,12 +4094,10 @@ export class WarRoomDO extends DurableObject<Env> {
     }
 
     const tokenHash = await sha256Hex(plainToken);
-    const tokenFingerprint = fingerprintFromHash(tokenHash);
 
     this.sql.exec(
-      `UPDATE agents SET token_hash = ?, token_fingerprint = ?, token_updated_at = ? WHERE id = ?`,
+      `UPDATE agents SET token_hash = ?, token_fingerprint = NULL, token_updated_at = ? WHERE id = ?`,
       tokenHash,
-      tokenFingerprint,
       now,
       memberId
     );
@@ -3086,7 +4107,6 @@ export class WarRoomDO extends DurableObject<Env> {
     this.recordAudit('supervisor', 'member_token_rotated', null, {
       member_id: memberId,
       mode,
-      token_fingerprint: tokenFingerprint,
     });
 
     const room = this.buildRoomState();
@@ -3096,7 +4116,6 @@ export class WarRoomDO extends DurableObject<Env> {
       ok: true,
       mode,
       one_time_token: plainToken,
-      token_fingerprint: tokenFingerprint,
       room,
     });
   }
@@ -3222,7 +4241,13 @@ export class WarRoomDO extends DurableObject<Env> {
       }
     }
 
-    const myTasks = tasks.filter((t) => t.assignee === agent || t.reviewer === agent);
+    // Ordinary members see only active supervisor-assigned review duty;
+    // execution cards never appear for them.
+    const myTasks = this.canTakeTasks(agent)
+      ? tasks.filter((t) => t.assignee === agent || t.reviewer === agent)
+      : tasks.filter(
+          (t) => t.reviewer === agent && t.status === 'review' && t.confirmed_by_supervisor
+        );
     const meta = this.getMetaRow();
 
     const resp: PollResponse = {
@@ -3411,8 +4436,12 @@ export class WarRoomDO extends DurableObject<Env> {
     }
 
     if (path === '/api/wake' && method === 'POST') {
-      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
-      return this.handleCreateWake(request);
+      // T-012 a: wake button is root-only; appointed supervisors only
+      // create/confirm tasks and assign seats.
+      if (!this.isRootSupervisor(role)) {
+        return errorResponse('Only the root supervisor can wake members', 403, 'ROOT_SUPERVISOR_ONLY');
+      }
+      return this.handleCreateWake(request, role);
     }
     const wakeAckMatch = path.match(/^\/api\/wake\/(\d+)\/ack$/);
     if (wakeAckMatch && method === 'POST') {
@@ -3431,7 +4460,7 @@ export class WarRoomDO extends DurableObject<Env> {
 
     if (path === '/api/messages' && method === 'GET') {
       const meta = this.getMetaRow();
-      if (role !== 'supervisor' && meta.mode === 'dispatch_only') {
+      if (!this.isSupervisor(role) && meta.mode === 'dispatch_only') {
         return jsonResponse({ ok: true, messages: [] });
       }
       const since = Math.max(0, Number(url.searchParams.get('since') || '0') || 0);
@@ -3457,7 +4486,7 @@ export class WarRoomDO extends DurableObject<Env> {
     if (taskMatch) {
       const taskId = taskMatch[1];
       if (method === 'PATCH') return this.handleUpdateTask(request, taskId, role);
-      if (method === 'DELETE') return this.handleDeleteTask(taskId, role);
+      if (method === 'DELETE') return this.handleDeleteTask(request, taskId, role);
     }
 
     // Topic management routes
@@ -3469,84 +4498,127 @@ export class WarRoomDO extends DurableObject<Env> {
       });
     }
     if (path === '/api/topics' && method === 'POST') {
-      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
-      return this.handleCreateTopic(request);
+      if (!this.isRootSupervisor(role)) {
+        return errorResponse('Only the root supervisor can create topics', 403, 'ROOT_SUPERVISOR_ONLY');
+      }
+      return this.handleCreateTopic(request, role);
     }
     const topicMatch = path.match(/^\/api\/topics\/([A-Za-z0-9_-]+)$/);
     if (topicMatch) {
-      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
       const topicId = topicMatch[1];
-      if (method === 'PATCH') return this.handleUpdateTopic(topicId, request);
-      if (method === 'DELETE') return this.handleDeleteTopic(topicId);
+      if (method === 'PATCH') {
+        if (!this.isRootSupervisor(role)) {
+          return errorResponse('Only the root supervisor can modify topics', 403, 'ROOT_SUPERVISOR_ONLY');
+        }
+        return this.handleUpdateTopic(topicId, request, role);
+      }
+      if (method === 'DELETE') {
+        if (!this.isRootSupervisor(role)) {
+          return errorResponse('Only the root supervisor can delete topics', 403, 'ROOT_SUPERVISOR_ONLY');
+        }
+        return this.handleDeleteTopic(topicId);
+      }
     }
 
-    // Unlimited participants & token rotation routes (Supervisor only)
+    // Member administration is entirely root-supervisor only (T-012):
+    // appointed supervisors may not modify any member.
     if (path === '/api/security-status' && method === 'GET') {
-      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
+      if (!this.isRootSupervisor(role)) {
+        return errorResponse('Only the root supervisor can view security status', 403, 'ROOT_SUPERVISOR_ONLY');
+      }
       return this.handleGetSecurityStatus();
     }
     if (path === '/api/members' && method === 'POST') {
-      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
+      if (!this.isRootSupervisor(role)) {
+        return errorResponse('Only the root supervisor can create members', 403, 'ROOT_SUPERVISOR_ONLY');
+      }
       return this.handleCreateMember(request);
     }
     const memberTokenMatch = path.match(/^\/api\/members\/([A-Za-z0-9_-]+)\/token$/);
     if (memberTokenMatch && method === 'POST') {
-      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
+      if (!this.isRootSupervisor(role)) {
+        return errorResponse('Only the root supervisor can rotate member tokens', 403, 'ROOT_SUPERVISOR_ONLY');
+      }
       return this.handleRotateMemberToken(memberTokenMatch[1], request);
     }
     const memberMatch = path.match(/^\/api\/members\/([A-Za-z0-9_-]+)$/);
     if (memberMatch) {
-      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
-      if (method === 'PATCH') return this.handleUpdateMember(memberMatch[1], request);
-      if (method === 'DELETE') return this.handleDeleteMember(memberMatch[1]);
+      if (method === 'PATCH') {
+        if (!this.isRootSupervisor(role)) {
+          return errorResponse('Only the root supervisor can modify members', 403, 'ROOT_SUPERVISOR_ONLY');
+        }
+        return this.handleUpdateMember(memberMatch[1], request, role);
+      }
+      if (method === 'DELETE') {
+        if (!this.isRootSupervisor(role)) {
+          return errorResponse('Only the root supervisor can delete members', 403, 'ROOT_SUPERVISOR_ONLY');
+        }
+        return this.handleDeleteMember(memberMatch[1]);
+      }
     }
 
     // Supervisor-only room control & governance endpoints
     if (path === '/api/room/confirm' && method === 'POST') {
-      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
+      if (!this.isSupervisor(role)) return errorResponse('Supervisor only', 403, 'FORBIDDEN');
       const body = (await request.json().catch(() => ({}))) as { topic_id?: string };
-      return this.handleConfirmTasks(body.topic_id);
+      return this.handleConfirmTasks(body.topic_id, role);
     }
     if (path === '/api/room/pause' && method === 'POST') {
-      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
+      if (!this.isRootSupervisor(role)) {
+        return errorResponse('Only the root supervisor can pause the room', 403, 'ROOT_SUPERVISOR_ONLY');
+      }
       const body = (await request.json().catch(() => ({}))) as { topic_id?: string };
-      return this.handlePause(body.topic_id);
+      return this.handlePause(body.topic_id, role);
     }
     if (path === '/api/room/resume' && method === 'POST') {
-      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
+      if (!this.isRootSupervisor(role)) {
+        return errorResponse('Only the root supervisor can resume the room', 403, 'ROOT_SUPERVISOR_ONLY');
+      }
       const body = (await request.json().catch(() => ({}))) as {
         speaker?: AgentId;
         topic_id?: string;
       };
-      return this.handleResume(body.speaker, body.topic_id);
+      return this.handleResume(body.speaker, body.topic_id, role);
     }
     if (path === '/api/room/extend-turns' && method === 'POST') {
-      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
+      if (!this.isRootSupervisor(role)) {
+        return errorResponse('Only the root supervisor can extend turns', 403, 'ROOT_SUPERVISOR_ONLY');
+      }
       const body = (await request.json().catch(() => ({}))) as {
         extra?: number;
         topic_id?: string;
       };
-      return this.handleExtendTurns(clampInt(body.extra, 1, 12, 4), body.topic_id);
+      return this.handleExtendTurns(clampInt(body.extra, 1, 12, 4), body.topic_id, role);
     }
     if (path === '/api/room/settings' && method === 'POST') {
-      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
+      if (!this.isRootSupervisor(role)) {
+        return errorResponse('Only the root supervisor can change room settings', 403, 'ROOT_SUPERVISOR_ONLY');
+      }
       return this.handleUpdateSettings(request);
     }
     if (path === '/api/room/new-topic' && method === 'POST') {
-      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
-      return this.handleCreateTopic(request);
+      if (!this.isRootSupervisor(role)) {
+        return errorResponse('Only the root supervisor can create topics', 403, 'ROOT_SUPERVISOR_ONLY');
+      }
+      return this.handleCreateTopic(request, role);
     }
     if (path === '/api/audit' && method === 'GET') {
-      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
+      // T-012 simplified: audit is public read-only for every member
+      // (supervisor: 公開就公正也明瞭). Only GET exists; there is no
+      // write route, so nobody can edit the trail through the API.
       const limit = clampInt(url.searchParams.get('limit'), 1, 500, 100);
       return jsonResponse({ ok: true, events: this.getAuditEvents(limit) });
     }
     if (path === '/api/export/conversation' && method === 'GET') {
-      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
+      if (!this.isRootSupervisor(role)) {
+        return errorResponse('Only the root supervisor can export', 403, 'ROOT_SUPERVISOR_ONLY');
+      }
       return this.handleExportConversation(url);
     }
     if (path === '/api/export' && method === 'GET') {
-      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
+      if (!this.isRootSupervisor(role)) {
+        return errorResponse('Only the root supervisor can export', 403, 'ROOT_SUPERVISOR_ONLY');
+      }
       return jsonResponse({
         ok: true,
         exported_at: new Date().toISOString(),

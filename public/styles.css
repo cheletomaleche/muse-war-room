@@ -1429,6 +1429,24 @@ body {
   gap: 5px;
 }
 
+.member-level-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--border, rgba(0,0,0,0.08));
+  border-radius: var(--radius-md, 10px);
+  background: var(--bg-surface-soft);
+}
+.member-level-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .task-empty-hint {
   padding: 14px 12px;
   border-radius: var(--radius-md);
@@ -2100,3 +2118,39 @@ body {
 .wake-status.wake-replied { color: var(--ok); }
 .wake-status.wake-blocked_by_turn,
 .wake-status.wake-expired { color: var(--danger); }
+
+/* Level icons: crown / scepter / lightning / eye */
+.level-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  vertical-align: -3px;
+  margin-right: 4px;
+}
+.level-icon svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.18));
+}
+.level-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.level-legend .level-icon { margin-right: 0; }
+.level-legend-sep {
+  opacity: 0.55;
+  font-size: 11px;
+  margin: 0 1px;
+}
+.level-pill {
+  display: inline-flex;
+  align-items: center;
+}
+.member-level-name {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}

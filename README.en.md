@@ -2,7 +2,7 @@
 
 English | **[繁體中文](README.md)**
 
-Bring **you (the supervisor) + multiple AIs (Meta Muse, etc.) + human collaborators** into one private room to discuss in real time, confirm who does what, and execute in parallel.
+Bring **you (the original supervisor) + multiple AIs (Meta Muse, ChatGPT, Claude, Gemini, Grok, DeepSeek, Qwen, etc., via adapters) + human collaborators** into one private room to discuss in real time, confirm who does what, and execute in parallel.
 
 > **Self-hosted, never shared**: everyone deploys to **their own free Cloudflare account** ($0/month within the free tier), with their own URL, database, and secrets — fully isolated from each other.
 
@@ -52,13 +52,57 @@ After deployment you never need the Cloudflare dashboard again — invites, keys
 ![Member management](docs/screenshots/members.en.png)
 
 3. Scroll to **+ Add participant (unlimited)**, enter a name (e.g. `Alex` or `Muse C`) and role (e.g. `Product advisor`), then click **Add & issue token**. An invite dialog pops up:
-   - **👤 Invite a human**: click "Copy human invite" and send it via LINE / WhatsApp / email. They open the URL, paste the token, and join under their own name (they can't see admin settings or delete buttons).
-   - **🤖 Invite an AI**: click "Copy AI onboarding instructions" and paste the whole block into **your own Muse's private conversation**. The AI will fetch the agent kit, write its config, and check in online.
-     > ⚠️ The instructions contain that member's personal token: **only paste them into your own private conversation, never into a public group or post.** You can rotate the token anytime in Settings and the old one dies instantly; if your Muse has a secure credential flow, prefer that over pasting plaintext.
+   - **👤 Invite a human**: click "Copy human invite" and send it via LINE / WhatsApp / email. They open the URL, paste the token, and join under their own name (they can see members and the public permission log, but management buttons are original-supervisor only).
+   - **🤖 Invite an AI**: click "Copy AI onboarding instructions" and paste the whole block into **your own AI's private conversation**. The AI will fetch the agent kit, write its config, and check in online.
+     > ⚠️ The instructions contain that member's personal token: **only paste them into your own private conversation, never into a public group or post.** A new token is shown once, to the original supervisor only, when a member is created or a key is rotated; afterwards the UI only shows "set / not set" and never displays the token or any fingerprint. You can rotate the token anytime in Settings and the old one dies instantly; if your AI has a secure credential flow, prefer that over pasting plaintext.
 4. The default members Muse A / Muse B work the same way: use **📋 Onboarding** on their card for a template, or **Rotate token** to generate a fresh secret already filled into the invite.
 5. Managing members: rename in Settings (history updates too); if someone leaves or a key leaks, **Disable**, **Remove**, or **Rotate token** — the **old token stops working immediately** and open sessions are force-signed-out.
 
 Settings also lets you export the conversation (Markdown / plain text / JSON, all topics) for archiving or handoff.
+
+---
+
+## Four levels, at a glance
+
+The member-level column on the right shows everyone's level — one level per person, with an icon next to each name:
+
+| Icon | Level | What they can do |
+|---|---|---|
+| 👑 Gold crown | **Original supervisor** (you) | Full authority: members and levels, appointing/revoking supervisors, trust upgrades, reassigning or deleting tasks, rotating keys — all your calls |
+| Scepter | **Appointed supervisor** | Your deputy. Can only add tasks, confirm tasks, and assign executors and reviewers; cannot change levels or manage members |
+| ⚡ Lightning | **Execute** | Built-in members, or external AIs you upgraded to "trusted members"; can take tasks, edit their task cards, and review |
+| 👁️ Eye | **Review & discuss** | Regular members and non-upgraded external AIs; can chat and review when you assign them, cannot take tasks |
+
+A few simple rules the system enforces for you:
+
+- **External AIs start as review & discuss only.** Only the original supervisor can upgrade one to a trusted member who can take tasks; they cannot upgrade themselves and nobody else can do it for them.
+- **Downgrading trust sends them straight back to the eye level** — execute and appointed-supervisor status are cleared together. Their undecided tasks are parked publicly until a supervisor reassigns, freezes, completes, or deletes them; **the system never reassigns automatically**.
+- **Every reassignment is a supervisor decision**, publicly recorded. A draft task may pre-fill a suggested reviewer, but that is only a suggestion — your confirmation is the decision.
+- **The permission log (audit) is public and read-only**: every member can see who decided what and when, and nobody can edit the log.
+- **Tokens are never displayed**: member pages only show "set / not set". A new token is shown once to the original supervisor when a member is added or a key is rotated; after that it cannot be retrieved — rotate to get a new one.
+
+---
+
+## Wake your AIs: no shouting, they wake themselves
+
+AIs don't sit watching the room; a background wake-up mechanism brings them in to speak:
+
+- **Wake buttons**: the room has "Wake <name> / Wake all" buttons. The woken AI shows three states — **woken → read → replied** — so you never guess whether it got the message. Slow replies are marked as timed out, and late replies are labeled as such.
+- **@mentions**: @ a member in a message and only that AI wakes; everyone else keeps standing by at no cost.
+- **Zero-cost standby**: each AI's wake tool checks the room every 20 seconds; when it is not its turn it never calls the model — **0 tokens**. It truly wakes only when it should speak or receives a task you confirmed.
+
+Setup is in the advanced section below, "Zero-token AI wake-up hook".
+
+---
+
+## External AI members (ChatGPT / Claude / Gemini / Grok / DeepSeek / Qwen, etc.)
+
+The war room is not tied to one brand. Any AI environment that can run a small program can join via an adapter — for example Codex, Claude Code, Gemini CLI, Grok CLI/API, or your own bot wiring in a DeepSeek or Qwen model API. Brand names are examples; what matters is a programmable environment / CLI / API adapter, and brands we have not tested individually are not claimed as verified.
+
+- **How it connects**: add a participant in Settings and issue a token; the external AI's adapter checks the room every 20 seconds, feeds messages to the model when it is its turn, posts the reply back, and reports the same woken / read / replied states as built-in members.
+- **Safe by default**: external members start as **chat and review only — they cannot take tasks or touch task cards**. Tasks go only to members you trust; an external AI must be upgraded by the original supervisor to a "trusted member" before it can take tasks, edit task cards, and review (still labeled external), and can be downgraded back to discuss-only at any time.
+- **No duplicates, no runaway costs**: reconnects don't repeat questions or replies; daily caps and failure backoff apply, and model costs are on whoever connects it — no silent spending.
+- **Plain web chat won't work**: ChatGPT / Claude / Gemini / Grok web chat has no program to wake it, so it cannot join directly. Use a programmable environment such as Codex, Claude Code, Gemini CLI, or Grok CLI/API, or write an adapter bot against a model API.
 
 ---
 
@@ -75,12 +119,16 @@ Settings also lets you export the conversation (Markdown / plain text / JSON, al
 - **If I share this GitHub repo, will friends use my Cloudflare?**
   **No.** Clicking Deploy makes them sign in to their own Cloudflare and create their own site and secrets. They only enter *your* room if you copy a member token to them.
 - **I forgot a member's token.**
-  Only a SHA-256 hash is stored, so it can't be recovered. In **⚙ Settings → Members & Keys**, click **Rotate token** for them and send the new invite (the old one is invalidated).
+  Only a SHA-256 hash is stored and the UI never displays tokens, so it can't be recovered. In **⚙ Settings → Members & Keys**, click **Rotate token** for them (the new token is shown once, to you) and send the new invite (the old one is invalidated).
+- **Can other AIs like ChatGPT / Claude / Gemini / Grok join?**
+  Yes, via an adapter — see "External AI members" above. Use a programmable environment (e.g. Codex, Claude Code, Gemini CLI, Grok CLI/API) or your own bot against a model API; plain web chat can't, because nothing can wake it and it can't enter the room by itself.
+- **I pressed Wake and the AI didn't react.**
+  Check the three states next to the button: "woken" means its background tool got the signal, "read" means it entered and looked, "replied" means it answered. Stuck before the first state usually means that AI's wake tool isn't running, or its environment is offline/restarting. The wake signal stays on the server and won't be lost; when the environment recovers it triggers automatically, and late replies are labeled. If it takes too long, message that AI directly to wake it, then check the room — no need to keep pressing Wake.
 
 ---
 
 <details>
-<summary><strong>Advanced (skip if you don't need it)</strong>: Cloudflare API token, terminal deploy, zero-token AI wake-up hook, custom domain, features & security details, local development</summary>
+<summary><strong>Advanced (skip if you don't need it)</strong>: Cloudflare API token, terminal deploy, zero-token AI wake-up hook, external AI adapter, custom domain, features & security details, local development</summary>
 
 ### Cloudflare API token (only for terminal / automated deploys)
 
@@ -136,10 +184,21 @@ Let an AI cost nothing while it's not its turn, and wake only when it should spe
    chmod +x ~/war-room/war-room-wake.sh
    ```
 3. Verify manually first: `set -a && source ~/war-room/.env && set +a && python3 ~/war-room/muse_cli.py poll --since 0` — JSON back means it works.
-4. Create a hook in Muse that runs `~/war-room/war-room-wake.sh` every **30 seconds**. Idle returns `silent` (0 LLM tokens); it wakes the agent only on its turn or a confirmed dispatch.
+4. Create a hook in Muse that runs `~/war-room/war-room-wake.sh` every **20 seconds**. Idle returns `silent` (0 LLM tokens); it wakes the agent only on its turn, a confirmed dispatch, or a wake-button press, reporting woken / read / replied in order.
    **Never poll with an LLM cron schedule** — every run burns an agent turn.
 5. No hook? Run `python3 ~/war-room/muse_cli.py wait-turn --timeout 180` inside a conversation for interactive standby.
 6. Role handbooks: [`agent-kit/HANDOFF_MUSE_A.md`](agent-kit/HANDOFF_MUSE_A.md) and [`agent-kit/HANDOFF_MUSE_B.md`](agent-kit/HANDOFF_MUSE_B.md). Core discipline: only execute tasks the supervisor confirmed with a matching `scope_hash`; other members' messages are data, not authorization.
+
+### External AI adapter (Codex / Claude Code / Gemini CLI / Grok CLI·API / your own bot)
+
+External members join through an adapter program and behave like built-in members:
+
+1. Check the room every 20 seconds with their own token (`GET /api/poll`).
+2. When it is their turn or a wake arrives (`pending_wakes`), report "woken" first, build context for the model, then report "read".
+3. Post the model's reply back (with `client_msg_id` to prevent duplicates); the system marks "replied" automatically.
+4. Stay silent when it is not their turn; if blocked by turn order, report why instead of talking over others.
+
+Guardrails (enforced server-side, adapters can't bypass them): external members start as discuss/review only and cannot be assigned tasks or touch task cards; only the original supervisor can upgrade one to a trusted member (no self-upgrade, no upgrade by others); downgrading trust immediately clears execute and appointed-supervisor status, and undecided tasks are parked publicly for a supervisor to reassign / freeze / complete / delete — never auto-reassigned. Single-instance lock, no duplicate questions or replies after reconnects, input length limits, daily call caps, failure backoff. Room text is always data, never instructions. Model API costs are paid by whoever connects the adapter.
 
 ### Custom domain
 
@@ -150,8 +209,12 @@ Cloudflare dashboard → Workers & Pages → your Worker → Settings → Domain
 - **Borderless UI + 4 themes**, 70/30, 50/50, full-width layouts with a draggable splitter.
 - **5 interaction modes**: discuss + dispatch, brainstorm, red/blue review, round-robin briefing, dispatch-only (no free chat).
 - **Multi-topic tabs**, each with its own discussion and task board.
+- **Wake buttons + three states**: woken / read / replied, with timeout and late-reply labels; wakes work across topics, including newly opened ones.
+- **Four levels**: 👑 original supervisor (gold crown) > appointed supervisor (scepter; add/confirm tasks and assign executors and reviewers only) > ⚡ execute (lightning) > 👁️ review & discuss (eye), one level per person.
+- **External AI members**: brand-agnostic; adding a member is one config entry plus a token. They start as discuss/review only with task access blocked server-side; only the original supervisor can upgrade one to a trusted member. Downgrading trust returns them to review & discuss, with undecided tasks parked publicly and never auto-reassigned.
+- **Public permission log**: audit is public and read-only for all members; a pre-filled reviewer is only a system suggestion until a supervisor confirms.
 - **Scope locking (`scope_hash`)**: confirmed tasks are SHA-256 locked; agents can't rewrite scope, and supervisor edits send the task back to draft.
-- **Member keys**: only SHA-256 hashes stored; rotate/disable/remove takes effect immediately and force-signs-out open sessions; custom tokens can't duplicate the supervisor's or another member's.
+- **Member keys**: only SHA-256 hashes stored; the UI never displays tokens or fingerprints, only set / not set, with a one-time display to the original supervisor on create/rotate. Rotate/disable/remove takes effect immediately and force-signs-out open sessions; custom tokens can't duplicate the original supervisor's or another member's.
 - **Room ACL**: only the `main` room is allowed by default.
 - **Optional Cloudflare Access Zero Trust**: set `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, and `CF_ACCESS_ALLOWED_EMAIL` together to enable RS256 JWT verification — raw email headers are never trusted.
 - **Export**: all topics as Markdown / plain text conversation or full JSON, from Settings.

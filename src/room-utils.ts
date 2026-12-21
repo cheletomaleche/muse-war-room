@@ -60,16 +60,6 @@ export async function sha256Hex(input: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export async function computeTokenFingerprint(secret: string): Promise<string> {
-  const hash = await sha256Hex(secret);
-  return `sha256:${hash.slice(0, 6)}…${hash.slice(-4)}`;
-}
-
-export function fingerprintFromHash(hash: string | null | undefined): string | null {
-  if (!hash || hash.length < 12) return null;
-  return `sha256:${hash.slice(0, 6)}…${hash.slice(-4)}`;
-}
-
 export function generateHighEntropyToken(prefix = 'mwr'): string {
   const bytes = new Uint8Array(24);
   crypto.getRandomValues(bytes);

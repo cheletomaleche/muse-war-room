@@ -54,7 +54,7 @@
       <div class="topbar-left">
         <div class="brand-title-row">
           <h1 id="room-title" class="room-title" title="點擊可修改戰情室名稱">Muse Amigos</h1>
-          <button id="btn-rename-room" type="button" class="btn-rename-inline supervisor-only" title="快速更改房間名稱" aria-label="修改房間名稱">✎</button>
+          <button id="btn-rename-room" type="button" class="btn-rename-inline root-only" title="快速更改房間名稱" aria-label="修改房間名稱">✎</button>
           <span id="ws-status" class="conn-badge conn-connecting" title="即時連線狀態">
             <span class="conn-dot"></span>
             <span id="ws-status-text">連線中</span>
@@ -63,7 +63,7 @@
         </div>
         <div class="meta-strip">
           <span id="phase-badge" class="phase-badge phase-IDLE">待機中</span>
-          <select id="topbar-mode-select" class="mode-select-pill supervisor-only" aria-label="切換互動模式" title="快速切換互動模式主題">
+          <select id="topbar-mode-select" class="mode-select-pill root-only" aria-label="切換互動模式" title="快速切換互動模式主題">
             <option value="discuss_and_dispatch">💬 討論＋派單</option>
             <option value="brainstorm">💡 腦力激盪</option>
             <option value="debate_review">⚔️ 紅藍攻防／審查</option>
@@ -86,10 +86,10 @@
             <button type="button" class="layout-btn" data-layout="50-50" title="對話 50% / 看板 50%">50/50</button>
             <button type="button" class="layout-btn" data-layout="100-0" title="收合看板，全寬對話">全寬</button>
           </div>
-          <button id="btn-pause-resume" type="button" class="btn btn-soft-danger supervisor-only" title="緊急暫停或恢復">
+          <button id="btn-pause-resume" type="button" class="btn btn-soft-danger root-only" title="緊急暫停或恢復">
             ⏸ 暫停
           </button>
-          <button id="btn-settings" type="button" class="btn btn-soft supervisor-only" title="房間、與會者與密鑰設定">
+          <button id="btn-settings" type="button" class="btn btn-soft" title="成員等級、權限紀錄與設定">
             ⚙ 設定
           </button>
           <button id="btn-participant-logout" type="button" class="btn btn-soft participant-only hidden" title="切換身分或登出">
@@ -102,13 +102,13 @@
     <!-- Browser-Style Horizontal Topic Tab Bar -->
     <div class="topic-bar" role="tablist" aria-label="議題分頁列">
       <div id="topic-tabs" class="topic-tabs"></div>
-      <button id="btn-new-topic" type="button" class="topic-add-btn supervisor-only" title="開啟全新的獨立議題頁面">
+      <button id="btn-new-topic" type="button" class="topic-add-btn root-only" title="開啟全新的獨立議題頁面">
         ＋ 新議題
       </button>
     </div>
 
     <!-- Explicit wake buttons + ack status (supervisor only) -->
-    <div id="wake-bar" class="wake-bar supervisor-only hidden" aria-label="喚醒與回執狀態"></div>
+    <div id="wake-bar" class="wake-bar root-only hidden" aria-label="喚醒與回執狀態"></div>
 
     <!-- Mobile Navigation Tabs -->
     <nav class="mobile-tabs" aria-label="檢視切換">
@@ -215,6 +215,15 @@
             <span id="active-count" class="count-pill">0</span>
           </div>
           <div id="active-list" class="task-compact-list"></div>
+        </div>
+
+        <!-- Member permission levels (four tiers, T-012) -->
+        <div class="task-section" id="member-levels-section">
+          <div class="section-header">
+            <span class="section-label">成員等級</span>
+            <span class="count-pill level-legend" id="member-level-legend">原始監督者＞指派監督者＞執行＞複核跟討論</span>
+          </div>
+          <div id="member-levels-list" class="task-compact-list"></div>
         </div>
       </aside>
     </main>
@@ -325,13 +334,13 @@
       </div>
 
       <div class="settings-tabs" role="tablist">
-        <button type="button" class="settings-tab active" data-stab="general">基本與個人</button>
+        <button type="button" class="settings-tab active root-only" data-stab="general">基本與個人</button>
         <button type="button" class="settings-tab" data-stab="members">與會者與密鑰</button>
-        <button type="button" class="settings-tab" data-stab="cloudflare">Cloudflare 與安全</button>
+        <button type="button" class="settings-tab root-only" data-stab="cloudflare">Cloudflare 與安全</button>
       </div>
 
       <!-- Tab 1: General & Supervisor Nickname/Title -->
-      <form id="settings-form" class="modal-body settings-panel active" data-spanel="general">
+      <form id="settings-form" class="modal-body settings-panel active root-only" data-spanel="general">
         <label class="field-label" for="set-room-title">戰情室名稱</label>
         <input id="set-room-title" class="text-input" type="text" required />
 
@@ -410,8 +419,18 @@
         <!-- Existing Members List -->
         <div id="members-list" class="members-list"></div>
 
+        <!-- Permission audit trail: public read-only for every member -->
+        <div class="add-member-card" id="member-audit-card">
+          <div class="add-member-title">權限紀錄（Audit）</div>
+          <p class="field-hint" style="margin:0 0 8px;">信任升降級、監督者指派／撤銷、監督者改派與停放紀錄，最新在前。Audit 公開唯讀，所有成員都可看、不可改。權限階層：複核跟討論＜ 執行＜ 指派監督者＜ 原始監督者。指派監督者只能新增／確認任務、指派執行者與複核人。</p>
+          <div id="member-audit-list" class="members-list"></div>
+          <div class="editor-actions">
+            <button type="button" id="btn-refresh-member-audit" class="btn btn-soft btn-sm">重新整理紀錄</button>
+          </div>
+        </div>
+
         <!-- Add New Participant Form -->
-        <form id="add-member-form" class="add-member-card">
+        <form id="add-member-form" class="add-member-card root-only">
           <div class="add-member-title">＋ 加入新與會者（不限人數）</div>
           <div class="settings-split">
             <div>
@@ -426,7 +445,7 @@
           <div class="settings-split">
             <div>
               <label class="field-label" for="new-member-id">自訂 ID（選填，留空自動編號）</label>
-              <input id="new-member-id" class="text-input mono-input" type="text" placeholder="例：muse_c 或 reviewer_1" />
+              <input id="new-member-id" class="text-input mono-input" type="text" placeholder="例：gemini_1 或 reviewer_1（留空自動 agent_N）" />
             </div>
             <div>
               <label class="field-label" for="new-member-color">對話框對比色</label>
@@ -451,13 +470,13 @@
       </div>
 
       <!-- Tab 3: Cloudflare Secrets Status & Security Links -->
-      <div class="modal-body settings-panel" data-spanel="cloudflare">
+      <div class="modal-body settings-panel root-only" data-spanel="cloudflare">
         <div id="security-status-box" class="security-cards"></div>
 
         <div class="cf-links-card">
           <div class="add-member-title">Cloudflare 主控台與安全置換</div>
           <p class="field-hint">
-            基於零信任原則，你的 <strong>Cloudflare API Token</strong> 與 <strong>SUPERVISOR_TOKEN 明文</strong> 絕不會儲存或回傳至前端網頁。下方僅顯示加密狀態與 SHA-256 指紋供核對；如需替換監督者密鑰或管理 Cloudflare API Token，請透過直達按鈕於 Cloudflare 官方頁面操作。
+            基於零信任原則，你的 <strong>Cloudflare API Token</strong> 與 <strong>SUPERVISOR_TOKEN 明文</strong> 絕不會儲存或回傳至前端網頁。下方僅顯示是否已設定，不顯示任何密鑰或指紋；如需替換監督者密鑰或管理 Cloudflare API Token，請透過直達按鈕於 Cloudflare 官方頁面操作。
           </p>
           <div class="cf-action-row">
             <a
