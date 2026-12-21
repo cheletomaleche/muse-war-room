@@ -454,3 +454,5 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();
+
+// 2026-12-21c: re-uploaded with correct Content-Type (was application/octet-stream)

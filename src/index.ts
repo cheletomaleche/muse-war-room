@@ -123,7 +123,34 @@ export default {
       return stub.fetch(forwardedRequest);
     }
 
-    // Everything else served from Cloudflare Workers Static Assets
-    return env.ASSETS.fetch(request);
+    // Everything else served from Cloudflare Workers Static Assets.
+    // Force a correct Content-Type by path: an assets re-upload once stored
+    // index.html/i18n.js as application/octet-stream, which made Brave
+    // download the page instead of rendering it (Chrome sniffed, Brave didn't).
+    const assetResponse = await env.ASSETS.fetch(request);
+    const contentTypes: Record<string, string> = {
+      '/': 'text/html; charset=utf-8',
+      '.html': 'text/html; charset=utf-8',
+      '.js': 'text/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.ico': 'image/x-icon',
+    };
+    const ext = url.pathname.includes('.')
+      ? url.pathname.slice(url.pathname.lastIndexOf('.')).toLowerCase()
+      : '';
+    const forcedType = contentTypes[url.pathname] || contentTypes[ext];
+    if (!forcedType || assetResponse.status >= 300) return assetResponse;
+    const headers = new Headers(assetResponse.headers);
+    headers.set('content-type', forcedType);
+    return new Response(assetResponse.body, {
+      status: assetResponse.status,
+      statusText: assetResponse.statusText,
+      headers,
+    });
   },
 } satisfies ExportedHandler<Env>;
