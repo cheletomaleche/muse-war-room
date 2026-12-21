@@ -14,6 +14,13 @@ import {
   timingSafeEquals,
   utcDayKey,
 } from './room-utils';
+import {
+  b64urlDecode,
+  generateVapidKeys,
+  isValidPushEndpoint,
+  sendWebPush,
+  type VapidKeys,
+} from './push';
 import type {
   AgentActivityState,
   AgentColor,
@@ -51,6 +58,49 @@ const DEFAULT_TOPIC_ID = 'topic-main';
 const DEFAULT_ROOM_TITLE = 'Muse Amigos';
 const WAKE_EXPIRY_MS = 5 * 60_000;
 const WAKE_REWAKE_HOOK_MS = 150_000;
+const QR_LOGIN_CODE_TTL_MS = 2 * 60_000;
+const DEVICE_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
+const DEVICE_SESSION_TOUCH_MS = 5 * 60_000;
+const QR_EXCHANGE_FAIL_LIMIT = 10;
+const QR_EXCHANGE_FAIL_WINDOW_MS = 10 * 60_000;
+// Web Push (phase 3): only four event kinds, generic copy only — message
+// content never rides in a notification. Same event to the same person
+// coalesces inside this window so a batch of drafts buzzes once.
+const PUSH_COALESCE_MS = 60_000;
+const PUSH_DELIVERY_KEEP = 200;
+
+type PushEventType =
+  | 'task_draft_pending'
+  | 'mention'
+  | 'wake_timeout'
+  | 'ai_reply_done'
+  | 'test';
+
+const PUSH_COPY: Record<
+  PushEventType,
+  Record<'zh' | 'en', { title: string; body: string }>
+> = {
+  task_draft_pending: {
+    zh: { title: 'Muse Amigos', body: '有任務草案待你確認' },
+    en: { title: 'Muse Amigos', body: 'A task draft is waiting for your confirmation' },
+  },
+  mention: {
+    zh: { title: 'Muse Amigos', body: '有人在戰情室提到你' },
+    en: { title: 'Muse Amigos', body: 'Someone mentioned you in the war room' },
+  },
+  wake_timeout: {
+    zh: { title: 'Muse Amigos', body: '喚醒逾時：成員還沒回應' },
+    en: { title: 'Muse Amigos', body: 'Wake timed out: a member has not responded yet' },
+  },
+  ai_reply_done: {
+    zh: { title: 'Muse Amigos', body: 'AI 已回覆，等你看' },
+    en: { title: 'Muse Amigos', body: 'The AI has replied — waiting for you' },
+  },
+  test: {
+    zh: { title: 'Muse Amigos', body: '這是一則測試推播，推播已開啟' },
+    en: { title: 'Muse Amigos', body: 'Test notification — push is on' },
+  },
+};
 
 const VALID_ROOM_MODES: RoomMode[] = [
   'discuss_and_dispatch',
@@ -139,6 +189,38 @@ interface AgentRow {
   token_fingerprint: string | null;
   token_updated_at: number | null;
   sort_order: number;
+  is_human: number | null;
+}
+
+interface DeviceSessionRow {
+  id: string;
+  token_hash: string;
+  role: AuthRole;
+  device_name: string;
+  created_at: number;
+  last_seen_at: number;
+  expires_at: number;
+  revoked_at: number | null;
+}
+
+interface PushSubscriptionRow {
+  id: number;
+  endpoint: string;
+  role: AuthRole;
+  device_id: string | null;
+  p256dh: string;
+  auth_secret: string;
+  lang: string;
+  created_at: number;
+  updated_at: number;
+  last_success_at: number | null;
+}
+
+interface AuthContext {
+  role: AuthRole;
+  via: 'cf_access' | 'master' | 'member' | 'device';
+  deviceId: string | null;
+  deviceExpiresAt: number | null;
 }
 
 interface MessageRow {
@@ -370,9 +452,75 @@ export class WarRoomDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS ws_tickets (
         ticket TEXT PRIMARY KEY,
         role TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        device_id TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS qr_login_codes (
+        code_hash TEXT PRIMARY KEY,
+        role TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS device_sessions (
+        id TEXT PRIMARY KEY,
+        token_hash TEXT UNIQUE NOT NULL,
+        role TEXT NOT NULL,
+        device_name TEXT NOT NULL DEFAULT 'device',
+        created_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked_at INTEGER
+      );
+
+      CREATE TABLE IF NOT EXISTS qr_exchange_attempts (
+        source_hash TEXT NOT NULL,
+        attempted_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS push_vapid (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        public_key TEXT NOT NULL,
+        private_jwk TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        endpoint TEXT UNIQUE NOT NULL,
+        role TEXT NOT NULL,
+        device_id TEXT,
+        p256dh TEXT NOT NULL,
+        auth_secret TEXT NOT NULL,
+        lang TEXT NOT NULL DEFAULT 'zh',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        last_success_at INTEGER
+      );
+
+      CREATE TABLE IF NOT EXISTS push_deliveries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        subscription_id INTEGER,
+        role TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        lang TEXT NOT NULL DEFAULT 'zh',
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        url TEXT NOT NULL DEFAULT '/',
+        status TEXT NOT NULL DEFAULT 'queued',
+        http_status INTEGER,
+        created_at INTEGER NOT NULL,
+        sent_at INTEGER
+      );
     `);
+    this.safeAlter(`ALTER TABLE wake_requests ADD COLUMN push_notified_at INTEGER`);
+    this.sql.exec(
+      `CREATE INDEX IF NOT EXISTS idx_push_subs_role ON push_subscriptions(role)`
+    );
+    this.sql.exec(
+      `CREATE INDEX IF NOT EXISTS idx_push_deliveries_role ON push_deliveries(role, event_type, created_at)`
+    );
 
     // Forward-compatible migrations for existing SQLite Durable Objects
     this.safeAlter(`ALTER TABLE room_meta ADD COLUMN mode TEXT NOT NULL DEFAULT 'discuss_and_dispatch'`);
@@ -407,6 +555,13 @@ export class WarRoomDO extends DurableObject<Env> {
     // entries as supervisors. Appointed supervisors get operational
     // powers but can never appoint/revoke supervisors or touch root.
     this.safeAlter(`ALTER TABLE agents ADD COLUMN supervisor_appointed INTEGER NOT NULL DEFAULT 0`);
+    // Human flag (QR phone login): only humans may mint a QR code for
+    // their own identity; AI members cannot. Appointed supervisors are
+    // humans by design, so backfill them; everyone else defaults to AI
+    // until the root supervisor marks them human in member settings.
+    this.safeAlter(`ALTER TABLE agents ADD COLUMN is_human INTEGER NOT NULL DEFAULT 0`);
+    this.sql.exec(`UPDATE agents SET is_human = 1 WHERE supervisor_appointed = 1`);
+    this.safeAlter(`ALTER TABLE ws_tickets ADD COLUMN device_id TEXT`);
     // T-012 simplified: there is no suspended-supervisor state. If a
     // pre-simplification local DB has the column, clear the appointed
     // seat for anyone who was suspended (demotion already took their
@@ -689,10 +844,10 @@ export class WarRoomDO extends DurableObject<Env> {
     return null;
   }
 
-  private async authenticateRequest(request: Request): Promise<AuthRole | null> {
+  private async authenticate(request: Request): Promise<AuthContext | null> {
     // 1. Edge-verified Cloudflare Access RS256 JWT (header stripped externally by src/index.ts)
     if (request.headers.get('X-WarRoom-Cf-Access') === '1') {
-      return 'supervisor';
+      return { role: 'supervisor', via: 'cf_access', deviceId: null, deviceExpiresAt: null };
     }
 
     const token = request.headers.get('X-WarRoom-Internal-Token')?.trim() || '';
@@ -703,28 +858,674 @@ export class WarRoomDO extends DurableObject<Env> {
       isUsableSecret(this.env.SUPERVISOR_TOKEN) &&
       timingSafeEquals(token, this.env.SUPERVISOR_TOKEN.trim())
     ) {
-      return 'supervisor';
+      return { role: 'supervisor', via: 'master', deviceId: null, deviceExpiresAt: null };
     }
 
-    // 3. Enabled participants (dynamic SHA-256 hash overrides env fallback for instant rotation/revocation)
     const tokenHash = await sha256Hex(token);
+
+    // 3. Device session (QR phone login): revocable, 30-day sliding
+    // expiry, bound to one identity. The master/member token itself
+    // never reaches the phone. Revoked or expired sessions are dead;
+    // a disabled member's sessions are dead too.
+    if (token.startsWith('mwr_dev_')) {
+      const rows = this.sql
+        .exec(`SELECT * FROM device_sessions WHERE token_hash = ?`, tokenHash)
+        .toArray() as unknown as DeviceSessionRow[];
+      const dev = rows[0];
+      if (!dev || dev.revoked_at !== null) return null;
+      const now = Date.now();
+      if (dev.expires_at < now) {
+        this.sql.exec(`DELETE FROM push_subscriptions WHERE device_id = ?`, dev.id);
+        this.sql.exec(`DELETE FROM device_sessions WHERE id = ?`, dev.id);
+        return null;
+      }
+      if (dev.role !== 'supervisor') {
+        const ag = this.getAgentRows()[dev.role];
+        if (!ag || ag.enabled !== 1) return null;
+      }
+      // Sliding renewal, throttled so hot paths do not write every call.
+      let expiresAt = dev.expires_at;
+      if (now - dev.last_seen_at >= DEVICE_SESSION_TOUCH_MS) {
+        expiresAt = now + DEVICE_SESSION_TTL_MS;
+        this.sql.exec(
+          `UPDATE device_sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?`,
+          now,
+          expiresAt,
+          dev.id
+        );
+      }
+      return { role: dev.role, via: 'device', deviceId: dev.id, deviceExpiresAt: expiresAt };
+    }
+
+    // 4. Enabled participants (dynamic SHA-256 hash overrides env fallback for instant rotation/revocation)
     const enabledAgents = this.getEnabledAgentRows();
 
     for (const ag of enabledAgents) {
       if (ag.token_hash) {
         if (timingSafeEquals(tokenHash, ag.token_hash)) {
-          return ag.id;
+          return { role: ag.id, via: 'member', deviceId: null, deviceExpiresAt: null };
         }
         // Custom hash overrides env fallback; old env secret is intentionally revoked
         continue;
       }
       const envFallback = this.getEnvFallbackToken(ag.id);
       if (envFallback && timingSafeEquals(token, envFallback)) {
-        return ag.id;
+        return { role: ag.id, via: 'member', deviceId: null, deviceExpiresAt: null };
       }
     }
 
     return null;
+  }
+
+  private async authenticateRequest(request: Request): Promise<AuthRole | null> {
+    const auth = await this.authenticate(request);
+    return auth ? auth.role : null;
+  }
+
+  // QR phone login is for humans only: the root supervisor, plus member
+  // entries the root marked human. AI members can never mint a QR code.
+  private canUseQrLogin(role: AuthRole): boolean {
+    if (role === 'supervisor') return true;
+    const row = this.getAgentRows()[role];
+    return Boolean(row && row.enabled === 1 && row.is_human === 1);
+  }
+
+  private deviceNameFromUserAgent(ua: string): string {
+    const u = ua.toLowerCase();
+    if (u.includes('iphone')) return 'iphone';
+    if (u.includes('ipad')) return 'ipad';
+    if (u.includes('android')) return u.includes('mobile') ? 'android_phone' : 'android_tablet';
+    if (u.includes('windows')) return 'windows_pc';
+    if (u.includes('macintosh') || u.includes('mac os')) return 'mac';
+    if (u.includes('linux')) return 'linux_pc';
+    return 'device';
+  }
+
+  private closeDeviceSockets(deviceId: string, reason: string): void {
+    for (const ws of this.ctx.getWebSockets(`device:${deviceId}`)) {
+      try {
+        ws.send(JSON.stringify({ type: 'force_disconnect', payload: { reason } }));
+        ws.close(1000, reason);
+      } catch {
+        // Ignore stale sockets
+      }
+    }
+  }
+
+  // Kill every device session of an identity (member disabled/deleted,
+  // token rotated): revocation must be a real kill switch.
+  private revokeDeviceSessionsForRole(role: AuthRole, reason: string): void {
+    const rows = this.sql
+      .exec(
+        `SELECT id FROM device_sessions WHERE role = ? AND revoked_at IS NULL`,
+        role
+      )
+      .toArray() as Array<{ id: string }>;
+    // Push subscriptions die with the identity even if no device
+    // session exists (desktop-bound subscriptions included).
+    this.sql.exec(`DELETE FROM push_subscriptions WHERE role = ?`, role);
+    if (rows.length === 0) return;
+    this.sql.exec(
+      `UPDATE device_sessions SET revoked_at = ? WHERE role = ? AND revoked_at IS NULL`,
+      Date.now(),
+      role
+    );
+    this.sql.exec(`DELETE FROM qr_login_codes WHERE role = ?`, role);
+    this.sql.exec(`DELETE FROM push_subscriptions WHERE role = ?`, role);
+    for (const r of rows) this.closeDeviceSockets(r.id, reason);
+  }
+
+  private async handleCreateQrLoginCode(auth: AuthContext): Promise<Response> {
+    // A device session may use the identity but must not mint new
+    // credentials; otherwise revoking a lost phone would not stick.
+    if (auth.via === 'device') {
+      return errorResponse(
+        'Device sessions cannot create QR login codes; use the desktop browser',
+        403,
+        'DEVICE_SESSION_CANNOT_MINT'
+      );
+    }
+    if (!this.canUseQrLogin(auth.role)) {
+      return errorResponse(
+        'QR phone login is for human members only',
+        403,
+        'QR_LOGIN_HUMANS_ONLY'
+      );
+    }
+    const now = Date.now();
+    this.sql.exec(`DELETE FROM qr_login_codes WHERE expires_at < ?`, now);
+    // Only the newest code per identity stays valid.
+    this.sql.exec(`DELETE FROM qr_login_codes WHERE role = ?`, auth.role);
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    const code = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    const ttlRaw = Number(this.env.QR_CODE_TTL_MS);
+    const ttlMs =
+      Number.isFinite(ttlRaw) && ttlRaw >= 500 && ttlRaw <= QR_LOGIN_CODE_TTL_MS
+        ? ttlRaw
+        : QR_LOGIN_CODE_TTL_MS;
+    const expiresAt = now + ttlMs;
+    this.sql.exec(
+      `INSERT INTO qr_login_codes (code_hash, role, created_at, expires_at) VALUES (?, ?, ?, ?)`,
+      await sha256Hex(code),
+      auth.role,
+      now,
+      expiresAt
+    );
+    this.recordAudit(auth.role, 'qr_login_code_created', null, { role: auth.role });
+    return jsonResponse({ ok: true, code, role: auth.role, expires_at: expiresAt });
+  }
+
+  private async handleExchangeQrLoginCode(request: Request): Promise<Response> {
+    const now = Date.now();
+    // Rate limit failed exchanges per source: 10 failures / 10 minutes.
+    // Behind Cloudflare cf-connecting-ip is authoritative; the
+    // x-forwarded-for fallback only applies to local dev without CF.
+    const source =
+      request.headers.get('cf-connecting-ip')?.trim() ||
+      request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+      'unknown';
+    const sourceHash = await sha256Hex(source);
+    this.sql.exec(
+      `DELETE FROM qr_exchange_attempts WHERE attempted_at < ?`,
+      now - QR_EXCHANGE_FAIL_WINDOW_MS
+    );
+    const failRows = this.sql
+      .exec(`SELECT COUNT(*) AS cnt FROM qr_exchange_attempts WHERE source_hash = ?`, sourceHash)
+      .toArray() as Array<{ cnt: number }>;
+    if (Number(failRows[0]?.cnt || 0) >= QR_EXCHANGE_FAIL_LIMIT) {
+      return errorResponse(
+        'Too many failed QR login attempts; wait a few minutes and try again',
+        429,
+        'QR_EXCHANGE_RATE_LIMITED'
+      );
+    }
+    const fail = async (message: string, status: number, code: string): Promise<Response> => {
+      this.sql.exec(
+        `INSERT INTO qr_exchange_attempts (source_hash, attempted_at) VALUES (?, ?)`,
+        sourceHash,
+        Date.now()
+      );
+      return errorResponse(message, status, code);
+    };
+
+    const body = (await request.json().catch(() => null)) as { code?: string } | null;
+    const code = typeof body?.code === 'string' ? body.code.trim() : '';
+    if (!/^[0-9a-f]{48}$/.test(code)) {
+      return fail('Invalid QR login code', 401, 'QR_CODE_INVALID');
+    }
+    const codeHash = await sha256Hex(code);
+    const rows = this.sql
+      .exec(`SELECT role, expires_at FROM qr_login_codes WHERE code_hash = ?`, codeHash)
+      .toArray() as Array<{ role: AuthRole; expires_at: number }>;
+    if (rows.length === 0) {
+      return fail('QR login code is invalid or already used', 401, 'QR_CODE_INVALID');
+    }
+    // Single use: consume before any further checks.
+    this.sql.exec(`DELETE FROM qr_login_codes WHERE code_hash = ?`, codeHash);
+    if (rows[0].expires_at < now) {
+      return fail('QR login code has expired; create a new one on the desktop', 401, 'QR_CODE_EXPIRED');
+    }
+    const role = rows[0].role;
+    if (role !== 'supervisor') {
+      const ag = this.getAgentRows()[role];
+      if (!ag || ag.enabled !== 1 || ag.is_human !== 1) {
+        return fail('This identity can no longer use QR login', 403, 'QR_LOGIN_HUMANS_ONLY');
+      }
+    }
+
+    const deviceIdBytes = new Uint8Array(12);
+    crypto.getRandomValues(deviceIdBytes);
+    const deviceId = Array.from(deviceIdBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    const sessionToken = generateHighEntropyToken('mwr_dev');
+    const deviceName = this.deviceNameFromUserAgent(request.headers.get('user-agent') || '');
+    const expiresAt = now + DEVICE_SESSION_TTL_MS;
+    this.sql.exec(
+      `INSERT INTO device_sessions (id, token_hash, role, device_name, created_at, last_seen_at, expires_at, revoked_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+      deviceId,
+      await sha256Hex(sessionToken),
+      role,
+      deviceName,
+      now,
+      now,
+      expiresAt
+    );
+    // A success clears the source's failure count.
+    this.sql.exec(`DELETE FROM qr_exchange_attempts WHERE source_hash = ?`, sourceHash);
+    this.recordAudit(role, 'device_login', null, {
+      role,
+      device_id: deviceId,
+      device_name: deviceName,
+    });
+    return jsonResponse({
+      ok: true,
+      role,
+      me: this.buildViewerIdentity(role),
+      device_token: sessionToken,
+      device_id: deviceId,
+      device_name: deviceName,
+      expires_at: expiresAt,
+    });
+  }
+
+  private handleListDevices(auth: AuthContext): Response {
+    const now = Date.now();
+    this.sql.exec(
+      `DELETE FROM push_subscriptions WHERE device_id IN
+         (SELECT id FROM device_sessions WHERE expires_at < ? AND revoked_at IS NULL)`,
+      now
+    );
+    this.sql.exec(`DELETE FROM device_sessions WHERE expires_at < ? AND revoked_at IS NULL`, now);
+    // Root supervisor sees every device; everyone else (including
+    // appointed supervisors) sees only their own — member administration
+    // stays root-only (T-012), device admin follows the same line.
+    const rows = (
+      this.isRootSupervisor(auth.role)
+        ? this.sql
+            .exec(
+              `SELECT * FROM device_sessions WHERE revoked_at IS NULL ORDER BY last_seen_at DESC`
+            )
+            .toArray()
+        : this.sql
+            .exec(
+              `SELECT * FROM device_sessions WHERE revoked_at IS NULL AND role = ? ORDER BY last_seen_at DESC`,
+              auth.role
+            )
+            .toArray()
+    ) as unknown as DeviceSessionRow[];
+    return jsonResponse({
+      ok: true,
+      devices: rows.map((d) => ({
+        id: d.id,
+        role: d.role,
+        owner_name: this.getPersonDisplayName(d.role),
+        device_name: d.device_name,
+        created_at: d.created_at,
+        last_seen_at: d.last_seen_at,
+        expires_at: d.expires_at,
+        is_current: auth.deviceId === d.id,
+      })),
+    });
+  }
+
+  private getPersonDisplayName(role: AuthRole): string {
+    if (role === 'supervisor') return this.getMetaRow().supervisor_name || '監督者';
+    return this.getAgentRows()[role]?.name || role;
+  }
+
+  private handleRevokeDevice(auth: AuthContext, deviceId: string): Response {
+    const rows = this.sql
+      .exec(`SELECT * FROM device_sessions WHERE id = ? AND revoked_at IS NULL`, deviceId)
+      .toArray() as unknown as DeviceSessionRow[];
+    const dev = rows[0];
+    if (!dev) return errorResponse('Device not found', 404, 'NOT_FOUND');
+    if (!this.isRootSupervisor(auth.role) && dev.role !== auth.role) {
+      return errorResponse('You can only revoke your own devices', 403, 'FORBIDDEN');
+    }
+    this.sql.exec(`UPDATE device_sessions SET revoked_at = ? WHERE id = ?`, Date.now(), deviceId);
+    this.sql.exec(`DELETE FROM ws_tickets WHERE device_id = ?`, deviceId);
+    this.sql.exec(`DELETE FROM push_subscriptions WHERE device_id = ?`, deviceId);
+    this.closeDeviceSockets(deviceId, 'Device revoked');
+    this.recordAudit(auth.role, 'device_revoked', null, {
+      role: dev.role,
+      device_id: deviceId,
+      device_name: dev.device_name,
+      revoked_by: auth.role,
+    });
+    return jsonResponse({ ok: true, device_id: deviceId });
+  }
+
+  /* ---------- Web Push (phase 3) ---------- */
+
+  // VAPID keypair is generated once by the DO and kept in its SQLite;
+  // self-hosters configure nothing. Private key never leaves backend.
+  private async getVapidKeys(): Promise<VapidKeys> {
+    const rows = this.sql
+      .exec(`SELECT public_key, private_jwk FROM push_vapid WHERE id = 1`)
+      .toArray() as Array<{ public_key: string; private_jwk: string }>;
+    if (rows.length > 0) {
+      return { publicKey: rows[0].public_key, privateJwk: rows[0].private_jwk };
+    }
+    const keys = await generateVapidKeys();
+    this.sql.exec(
+      `INSERT OR IGNORE INTO push_vapid (id, public_key, private_jwk, created_at)
+       VALUES (1, ?, ?, ?)`,
+      keys.publicKey,
+      keys.privateJwk,
+      Date.now()
+    );
+    const stored = this.sql
+      .exec(`SELECT public_key, private_jwk FROM push_vapid WHERE id = 1`)
+      .toArray() as Array<{ public_key: string; private_jwk: string }>;
+    return { publicKey: stored[0].public_key, privateJwk: stored[0].private_jwk };
+  }
+
+  // Push is for humans only, same line as QR login.
+  private canUsePush(role: AuthRole): boolean {
+    return this.canUseQrLogin(role);
+  }
+
+  private deletePushSubscriptions(where: string, ...params: unknown[]): number {
+    const rows = this.sql
+      .exec(`SELECT id FROM push_subscriptions WHERE ${where}`, ...(params as never[]))
+      .toArray() as Array<{ id: number }>;
+    if (rows.length === 0) return 0;
+    this.sql.exec(`DELETE FROM push_subscriptions WHERE ${where}`, ...(params as never[]));
+    return rows.length;
+  }
+
+  private async handlePushPublicKey(auth: AuthContext): Promise<Response> {
+    if (!this.canUsePush(auth.role)) {
+      return errorResponse('Push notifications are for human members only', 403, 'PUSH_HUMANS_ONLY');
+    }
+    const keys = await this.getVapidKeys();
+    return jsonResponse({ ok: true, public_key: keys.publicKey });
+  }
+
+  private async handlePushSubscribe(request: Request, auth: AuthContext): Promise<Response> {
+    if (!this.canUsePush(auth.role)) {
+      return errorResponse('Push notifications are for human members only', 403, 'PUSH_HUMANS_ONLY');
+    }
+    const body = (await request.json().catch(() => null)) as {
+      subscription?: { endpoint?: string; keys?: { p256dh?: string; auth?: string } };
+      lang?: string;
+    } | null;
+    const endpoint = body?.subscription?.endpoint?.trim() || '';
+    const p256dh = body?.subscription?.keys?.p256dh?.trim() || '';
+    const authSecret = body?.subscription?.keys?.auth?.trim() || '';
+    if (!isValidPushEndpoint(endpoint) || endpoint.length > 2048) {
+      return errorResponse('Invalid push endpoint', 400, 'PUSH_ENDPOINT_INVALID');
+    }
+    try {
+      if (b64urlDecode(p256dh).length !== 65 || b64urlDecode(authSecret).length < 16) {
+        return errorResponse('Invalid push subscription keys', 400, 'PUSH_KEYS_INVALID');
+      }
+    } catch {
+      return errorResponse('Invalid push subscription keys', 400, 'PUSH_KEYS_INVALID');
+    }
+    const lang = body?.lang === 'en' ? 'en' : 'zh';
+    const now = Date.now();
+    // One row per browser endpoint; re-subscribing rebinds it to the
+    // current identity/device (e.g. after QR login on the same phone).
+    this.sql.exec(
+      `INSERT INTO push_subscriptions (endpoint, role, device_id, p256dh, auth_secret, lang, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(endpoint) DO UPDATE SET
+         role = excluded.role, device_id = excluded.device_id,
+         p256dh = excluded.p256dh, auth_secret = excluded.auth_secret,
+         lang = excluded.lang, updated_at = excluded.updated_at`,
+      endpoint,
+      auth.role,
+      auth.deviceId,
+      p256dh,
+      authSecret,
+      lang,
+      now,
+      now
+    );
+    // Audit without the endpoint URL or any key material.
+    this.recordAudit(auth.role, 'push_subscribed', null, {
+      role: auth.role,
+      device_id: auth.deviceId,
+      lang,
+    });
+    return jsonResponse({ ok: true, subscribed: true, role: auth.role, device_id: auth.deviceId });
+  }
+
+  private async handlePushUnsubscribe(request: Request, auth: AuthContext): Promise<Response> {
+    const body = (await request.json().catch(() => null)) as { endpoint?: string } | null;
+    const endpoint = body?.endpoint?.trim() || '';
+    if (!endpoint) return errorResponse('Missing push endpoint', 400, 'PUSH_ENDPOINT_INVALID');
+    const removed = this.isRootSupervisor(auth.role)
+      ? this.deletePushSubscriptions(`endpoint = ?`, endpoint)
+      : this.deletePushSubscriptions(`endpoint = ? AND role = ?`, endpoint, auth.role);
+    if (removed > 0) {
+      this.recordAudit(auth.role, 'push_unsubscribed', null, { role: auth.role });
+    }
+    return jsonResponse({ ok: true, removed });
+  }
+
+  private handlePushStatus(url: URL, auth: AuthContext): Response {
+    const endpoint = url.searchParams.get('endpoint')?.trim() || '';
+    let subscribed = false;
+    if (endpoint) {
+      const rows = this.sql
+        .exec(
+          `SELECT id FROM push_subscriptions WHERE endpoint = ? AND role = ?`,
+          endpoint,
+          auth.role
+        )
+        .toArray();
+      subscribed = rows.length > 0;
+    }
+    const mine = this.sql
+      .exec(`SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE role = ?`, auth.role)
+      .toArray() as Array<{ cnt: number }>;
+    return jsonResponse({
+      ok: true,
+      subscribed,
+      subscription_count: Number(mine[0]?.cnt || 0),
+      eligible: this.canUsePush(auth.role),
+    });
+  }
+
+  private async handlePushTest(request: Request, auth: AuthContext): Promise<Response> {
+    if (!this.canUsePush(auth.role)) {
+      return errorResponse('Push notifications are for human members only', 403, 'PUSH_HUMANS_ONLY');
+    }
+    const body = (await request.json().catch(() => null)) as { endpoint?: string } | null;
+    const endpoint = body?.endpoint?.trim() || '';
+    const queued = this.queuePush('test', [auth.role], null, '/', {
+      onlyEndpoint: endpoint || undefined,
+      coalesce: false,
+    });
+    if (queued === 0) {
+      return errorResponse(
+        'No push subscription on this device yet; turn push on first',
+        404,
+        'PUSH_NOT_SUBSCRIBED'
+      );
+    }
+    return jsonResponse({ ok: true, queued });
+  }
+
+  private handlePushDeliveries(url: URL, auth: AuthContext): Response {
+    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+    const rows = (
+      this.isRootSupervisor(auth.role)
+        ? this.sql
+            .exec(`SELECT * FROM push_deliveries ORDER BY id DESC LIMIT ?`, limit)
+            .toArray()
+        : this.sql
+            .exec(
+              `SELECT * FROM push_deliveries WHERE role = ? ORDER BY id DESC LIMIT ?`,
+              auth.role,
+              limit
+            )
+            .toArray()
+    ) as Array<Record<string, unknown>>;
+    return jsonResponse({
+      ok: true,
+      deliveries: rows.map((r) => ({
+        id: r.id,
+        role: r.role,
+        event_type: r.event_type,
+        lang: r.lang,
+        title: r.title,
+        body: r.body,
+        url: r.url,
+        status: r.status,
+        http_status: r.http_status,
+        created_at: r.created_at,
+        sent_at: r.sent_at,
+      })),
+    });
+  }
+
+  private supervisorHumanRoles(): AuthRole[] {
+    const roles: AuthRole[] = ['supervisor'];
+    for (const row of this.getEnabledAgentRows()) {
+      if (row.supervisor_appointed === 1) roles.push(row.id);
+    }
+    return roles;
+  }
+
+  // Queue generic-copy notifications for the given human recipients.
+  // Creates a delivery record synchronously, sends via waitUntil.
+  // Returns how many subscriptions were queued.
+  private queuePush(
+    event: PushEventType,
+    recipients: AuthRole[],
+    excludeRole: AuthRole | null,
+    urlPath: string,
+    opts?: { onlyEndpoint?: string; coalesce?: boolean }
+  ): number {
+    const now = Date.now();
+    const wanted = [...new Set(recipients)].filter((r) => r !== excludeRole);
+    if (wanted.length === 0) return 0;
+    let queued = 0;
+    for (const role of wanted) {
+      if (!this.canUsePush(role)) continue;
+      if (opts?.coalesce !== false && event !== 'mention') {
+        const recent = this.sql
+          .exec(
+            `SELECT id FROM push_deliveries
+             WHERE role = ? AND event_type = ? AND created_at >= ? LIMIT 1`,
+            role,
+            event,
+            now - PUSH_COALESCE_MS
+          )
+          .toArray();
+        if (recent.length > 0) continue;
+      }
+      const subs = (
+        opts?.onlyEndpoint
+          ? this.sql
+              .exec(
+                `SELECT * FROM push_subscriptions WHERE role = ? AND endpoint = ?`,
+                role,
+                opts.onlyEndpoint
+              )
+              .toArray()
+          : this.sql
+              .exec(`SELECT * FROM push_subscriptions WHERE role = ?`, role)
+              .toArray()
+      ) as unknown as PushSubscriptionRow[];
+      for (const sub of subs) {
+        // Device-bound subscriptions die with their device session.
+        if (sub.device_id) {
+          const dev = this.sql
+            .exec(
+              `SELECT id FROM device_sessions
+               WHERE id = ? AND revoked_at IS NULL AND expires_at >= ?`,
+              sub.device_id,
+              now
+            )
+            .toArray();
+          if (dev.length === 0) {
+            this.deletePushSubscriptions(`id = ?`, sub.id);
+            continue;
+          }
+        }
+        const lang = sub.lang === 'en' ? 'en' : 'zh';
+        const copy = PUSH_COPY[event][lang];
+        this.sql.exec(
+          `INSERT INTO push_deliveries
+             (subscription_id, role, event_type, lang, title, body, url, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)`,
+          sub.id,
+          role,
+          event,
+          lang,
+          copy.title,
+          copy.body,
+          urlPath,
+          now
+        );
+        const deliveryId = Number(
+          (
+            this.sql.exec(`SELECT last_insert_rowid() AS id`).toArray() as Array<{
+              id: number;
+            }>
+          )[0].id
+        );
+        queued++;
+        this.ctx.waitUntil(this.deliverPush(deliveryId, sub, event, copy, urlPath));
+      }
+    }
+    if (queued > 0) {
+      // Keep the delivery log bounded.
+      this.sql.exec(
+        `DELETE FROM push_deliveries WHERE id NOT IN
+           (SELECT id FROM push_deliveries ORDER BY id DESC LIMIT ?)`,
+        PUSH_DELIVERY_KEEP
+      );
+    }
+    return queued;
+  }
+
+  private async deliverPush(
+    deliveryId: number,
+    sub: PushSubscriptionRow,
+    event: PushEventType,
+    copy: { title: string; body: string },
+    urlPath: string
+  ): Promise<void> {
+    try {
+      const keys = await this.getVapidKeys();
+      // VAPID subject: the room origin is not known inside the DO, so a
+      // mailto on the push endpoint host is wrong; use a stable https
+      // subject identifying the software. Vendors accept https subjects.
+      const result = await sendWebPush(
+        keys,
+        { endpoint: sub.endpoint, p256dh: sub.p256dh, auth: sub.auth_secret },
+        {
+          title: copy.title,
+          body: copy.body,
+          url: urlPath,
+          tag: `muse-amigos-${event}`,
+          event,
+        },
+        'https://github.com/cheletomaleche/muse-war-room'
+      );
+      const now = Date.now();
+      if (result.gone) {
+        // 404/410: subscription is dead at the vendor; remove it.
+        this.deletePushSubscriptions(`id = ?`, sub.id);
+        this.sql.exec(
+          `UPDATE push_deliveries SET status = 'gone', http_status = ?, sent_at = ? WHERE id = ?`,
+          result.status,
+          now,
+          deliveryId
+        );
+        this.recordAudit('system', 'push_subscription_gone', null, {
+          role: sub.role,
+          http_status: result.status,
+        });
+        return;
+      }
+      this.sql.exec(
+        `UPDATE push_deliveries SET status = ?, http_status = ?, sent_at = ? WHERE id = ?`,
+        result.ok ? 'sent' : 'failed',
+        result.status,
+        now,
+        deliveryId
+      );
+      if (result.ok) {
+        this.sql.exec(
+          `UPDATE push_subscriptions SET last_success_at = ? WHERE id = ?`,
+          now,
+          sub.id
+        );
+      }
+    } catch {
+      this.sql.exec(
+        `UPDATE push_deliveries SET status = 'failed', sent_at = ? WHERE id = ?`,
+        Date.now(),
+        deliveryId
+      );
+    }
   }
 
   private buildViewerIdentity(role: AuthRole): ViewerIdentity {
@@ -778,6 +1579,7 @@ export class WarRoomDO extends DurableObject<Env> {
       kind: row.kind === 'builtin' ? 'builtin' : 'external',
       trusted: row.kind === 'builtin' || row.trusted === 1,
       appointed_supervisor: row.supervisor_appointed === 1,
+      is_human: row.is_human === 1,
       permission_level: this.permissionLevelForRow(row),
       name: row.name,
       role: row.role,
@@ -1024,6 +1826,14 @@ export class WarRoomDO extends DurableObject<Env> {
   }
 
   private expireWakeRequests(now = Date.now()): void {
+    const expiring = this.sql
+      .exec(
+        `SELECT * FROM wake_requests
+         WHERE status IN ('pending', 'hook_awake', 'read') AND requested_at <= ?`,
+        now - this.wakeExpiryMs()
+      )
+      .toArray() as unknown as WakeRow[];
+    if (expiring.length === 0) return;
     this.sql.exec(
       `UPDATE wake_requests SET status = 'expired', expired_at = COALESCE(expired_at, ?), updated_at = ?
        WHERE status IN ('pending', 'hook_awake', 'read') AND requested_at <= ?`,
@@ -1031,6 +1841,20 @@ export class WarRoomDO extends DurableObject<Env> {
       now,
       now - this.wakeExpiryMs()
     );
+    // Wake timeout (default 5 min with no reply): notify whoever asked
+    // for the wake, once per wake request.
+    for (const row of expiring) {
+      const notified = this.sql
+        .exec(`SELECT push_notified_at FROM wake_requests WHERE id = ?`, row.id)
+        .toArray() as Array<{ push_notified_at: number | null }>;
+      if (notified[0]?.push_notified_at) continue;
+      this.sql.exec(`UPDATE wake_requests SET push_notified_at = ? WHERE id = ?`, now, row.id);
+      if (row.requested_by !== 'system') {
+        this.queuePush('wake_timeout', [row.requested_by], row.target, '/?view=chat', {
+          coalesce: false,
+        });
+      }
+    }
   }
 
   private mapWake(row: WakeRow): WakeRequest {
@@ -1145,6 +1969,7 @@ export class WarRoomDO extends DurableObject<Env> {
       });
     }
     this.broadcastWakeRequests(topic.id);
+    await this.scheduleNextLeaseAlarm();
     return jsonResponse(
       { ok: true, wake_requests: created, reused, topic_id: topic.id },
       reused && created.length === 1 ? 200 : 201
@@ -1340,14 +2165,28 @@ export class WarRoomDO extends DurableObject<Env> {
            AND lease_expires_at IS NOT NULL`
       )
       .toArray() as Array<{ next_exp: number | null }>;
-    const nextExp = rows[0]?.next_exp;
-    if (typeof nextExp === 'number' && nextExp > 0) {
-      await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, nextExp));
+    const wakeRows = this.sql
+      .exec(
+        `SELECT MIN(requested_at) AS oldest FROM wake_requests
+         WHERE status IN ('pending', 'hook_awake', 'read')`
+      )
+      .toArray() as Array<{ oldest: number | null }>;
+    const candidates: number[] = [];
+    if (typeof rows[0]?.next_exp === 'number' && rows[0].next_exp > 0) {
+      candidates.push(rows[0].next_exp);
+    }
+    if (typeof wakeRows[0]?.oldest === 'number' && wakeRows[0].oldest > 0) {
+      // Wake-timeout push must fire even if nobody polls the room.
+      candidates.push(wakeRows[0].oldest + this.wakeExpiryMs());
+    }
+    if (candidates.length > 0) {
+      await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, Math.min(...candidates)));
     }
   }
 
   async alarm(): Promise<void> {
     const now = Date.now();
+    this.expireWakeRequests(now);
     const expiredRows = this.sql
       .exec(
         `SELECT * FROM tasks
@@ -1934,7 +2773,8 @@ export class WarRoomDO extends DurableObject<Env> {
     return { should_wake: false, wake_reason: null, wake_key: null, suggested_poll_ms: quietExecMs, wake_msg_id: 0 };
   }
 
-  private async handleCreateWsTicket(role: AuthRole): Promise<Response> {
+  private async handleCreateWsTicket(auth: AuthContext): Promise<Response> {
+    const role = auth.role;
     const now = Date.now();
     this.sql.exec(`DELETE FROM ws_tickets WHERE expires_at < ?`, now);
 
@@ -1944,20 +2784,21 @@ export class WarRoomDO extends DurableObject<Env> {
     const expiresAt = now + 45_000;
 
     this.sql.exec(
-      `INSERT INTO ws_tickets (ticket, role, expires_at) VALUES (?, ?, ?)`,
+      `INSERT INTO ws_tickets (ticket, role, expires_at, device_id) VALUES (?, ?, ?, ?)`,
       ticket,
       role,
-      expiresAt
+      expiresAt,
+      auth.deviceId
     );
 
     return jsonResponse({ ok: true, ticket, role, expires_at: expiresAt });
   }
 
-  private consumeWsTicket(ticket: string): AuthRole | null {
+  private consumeWsTicket(ticket: string): { role: AuthRole; deviceId: string | null } | null {
     const now = Date.now();
     const rows = this.sql
-      .exec(`SELECT role, expires_at FROM ws_tickets WHERE ticket = ?`, ticket)
-      .toArray() as Array<{ role: AuthRole; expires_at: number }>;
+      .exec(`SELECT role, expires_at, device_id FROM ws_tickets WHERE ticket = ?`, ticket)
+      .toArray() as Array<{ role: AuthRole; expires_at: number; device_id: string | null }>;
     if (rows.length === 0) return null;
     this.sql.exec(`DELETE FROM ws_tickets WHERE ticket = ?`, ticket);
     if (rows[0].expires_at < now) return null;
@@ -1966,10 +2807,22 @@ export class WarRoomDO extends DurableObject<Env> {
       const ag = this.getAgentRows()[role];
       if (!ag || ag.enabled !== 1) return null;
     }
-    return role;
+    // A ticket minted by a device session dies with that session.
+    const deviceId = rows[0].device_id || null;
+    if (deviceId) {
+      const dev = this.sql
+        .exec(
+          `SELECT id FROM device_sessions WHERE id = ? AND revoked_at IS NULL AND expires_at >= ?`,
+          deviceId,
+          now
+        )
+        .toArray();
+      if (dev.length === 0) return null;
+    }
+    return { role, deviceId };
   }
 
-  private handleWebSocketUpgrade(request: Request, role: AuthRole, requestedTopic?: string): Response {
+  private handleWebSocketUpgrade(request: Request, role: AuthRole, requestedTopic?: string, deviceId?: string | null): Response {
     const upgradeHeader = request.headers.get('Upgrade');
     if (!upgradeHeader || upgradeHeader.toLowerCase() !== 'websocket') {
       return errorResponse('Expected Upgrade: websocket', 426, 'UPGRADE_REQUIRED');
@@ -1978,7 +2831,7 @@ export class WarRoomDO extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
-    this.ctx.acceptWebSocket(server, [role]);
+    this.ctx.acceptWebSocket(server, deviceId ? [role, `device:${deviceId}`] : [role]);
 
     server.send(
       JSON.stringify({
@@ -2117,6 +2970,14 @@ export class WarRoomDO extends DurableObject<Env> {
       }
 
       this.autoAckWakeReplied(role, topicRow.id, null);
+      const phaseAfterPass = this.getTopicRow(topicRow.id)?.phase;
+      if (
+        topicRow.phase === 'DISCUSSING' &&
+        phaseAfterPass === 'AWAITING_CONFIRM' &&
+        !this.canUsePush(role)
+      ) {
+        this.queuePush('ai_reply_done', this.supervisorHumanRoles(), role, '/?view=chat');
+      }
       return jsonResponse({ ok: true, passed: true, room: this.buildRoomState(topicRow.id) });
     }
 
@@ -2330,6 +3191,30 @@ export class WarRoomDO extends DurableObject<Env> {
       }
     }
 
+    // Push events (generic copy only, never message content):
+    // - explicit @mention of a human (supervisor or human member)
+    // - AI reply finished and the room now waits for a human
+    if (target === 'supervisor' && role !== 'supervisor') {
+      this.queuePush('mention', ['supervisor'], role, '/?view=chat', { coalesce: false });
+    } else if (
+      target !== 'all' &&
+      target !== 'supervisor' &&
+      target !== role &&
+      this.canUsePush(target)
+    ) {
+      this.queuePush('mention', [target], role, '/?view=chat', { coalesce: false });
+    }
+    const phaseAfter = this.getTopicRow(topicRow.id)?.phase;
+    if (
+      role !== 'supervisor' &&
+      !this.canUsePush(role) &&
+      createdTasks.length === 0 &&
+      topicRow.phase === 'DISCUSSING' &&
+      (phaseAfter === 'AWAITING_CONFIRM' || phaseAfter === 'IDLE')
+    ) {
+      this.queuePush('ai_reply_done', this.supervisorHumanRoles(), role, '/?view=chat');
+    }
+
     return jsonResponse({
       ok: true,
       message,
@@ -2458,6 +3343,15 @@ export class WarRoomDO extends DurableObject<Env> {
     });
     if (input.confirmed) {
       await this.scheduleNextLeaseAlarm();
+    } else {
+      // Draft awaiting a supervisor decision: buzz supervisors (not the
+      // proposer). Coalesced, so a batch of drafts notifies once.
+      this.queuePush(
+        'task_draft_pending',
+        this.supervisorHumanRoles(),
+        input.proposed_by === 'system' ? null : input.proposed_by,
+        '/?view=tasks'
+      );
     }
     this.broadcast('tasks', { topic_id: input.topic_id, tasks: this.getTasks(input.topic_id) });
     this.broadcast('room_state', this.buildRoomState());
@@ -3709,6 +4603,7 @@ export class WarRoomDO extends DurableObject<Env> {
           kind: p.kind,
           trusted: p.trusted,
           appointed_supervisor: p.appointed_supervisor,
+          is_human: p.is_human,
           permission_level: p.permission_level,
           token_source: p.token_source,
           token_updated_at: p.token_updated_at,
@@ -3749,6 +4644,7 @@ export class WarRoomDO extends DurableObject<Env> {
       custom_token?: string;
       kind?: string;
       enabled?: boolean;
+      is_human?: boolean;
     } | null;
 
     if (!body || !body.name?.trim()) {
@@ -3812,11 +4708,14 @@ export class WarRoomDO extends DurableObject<Env> {
     // explicit supervisor action, never a creation-time field.
     const kind = body.kind === 'builtin' ? 'builtin' : 'external';
     const startEnabled = body.enabled === true ? 1 : 0;
+    // Builtin members are AI by definition; only external entries can
+    // be marked human (QR phone login eligibility).
+    const isHuman = kind !== 'builtin' && body.is_human === true ? 1 : 0;
     this.sql.exec(
       `INSERT INTO agents (
         id, name, role, color, enabled, state, last_seen_at, cursor_msg_id, handled_turn_seq,
-                token_hash, token_updated_at, sort_order, kind, trusted
-      ) VALUES (?, ?, ?, ?, ?, 'offline', NULL, 0, 0, ?, ?, ?, ?, 0)`,
+                token_hash, token_updated_at, sort_order, kind, trusted, is_human
+      ) VALUES (?, ?, ?, ?, ?, 'offline', NULL, 0, 0, ?, ?, ?, ?, 0, ?)`,
       id,
       body.name.trim().slice(0, 32),
       (body.role || '協作與會者').trim().slice(0, 64),
@@ -3825,7 +4724,8 @@ export class WarRoomDO extends DurableObject<Env> {
       tokenHash,
       now,
       maxSort + 1,
-      kind
+      kind,
+      isHuman
     );
 
     this.recordAudit('supervisor', 'member_created', null, {
@@ -3833,6 +4733,7 @@ export class WarRoomDO extends DurableObject<Env> {
       name: body.name.trim(),
       kind,
       enabled: startEnabled === 1,
+      is_human: isHuman === 1,
       color,
     });
 
@@ -3861,6 +4762,7 @@ export class WarRoomDO extends DurableObject<Env> {
       enabled?: boolean;
       trusted?: boolean;
       supervisor_appointed?: boolean;
+      is_human?: boolean;
     } | null;
     if (!body) return errorResponse('Invalid JSON');
 
@@ -3927,6 +4829,14 @@ export class WarRoomDO extends DurableObject<Env> {
         'SUPERVISOR_MUST_BE_ENABLED'
       );
     }
+    const nextIsHuman =
+      existing.kind === 'builtin'
+        ? 0
+        : typeof body.is_human === 'boolean'
+          ? body.is_human
+            ? 1
+            : 0
+          : existing.is_human ?? 0;
     const nextPermissionLevel: PermissionLevel =
       nextAppointed === 1 && nextEnabled === 1
         ? 'supervisor'
@@ -3935,13 +4845,14 @@ export class WarRoomDO extends DurableObject<Env> {
           : 'review';
 
     this.sql.exec(
-      `UPDATE agents SET name = ?, role = ?, color = ?, enabled = ?, trusted = ?, supervisor_appointed = ? WHERE id = ?`,
+      `UPDATE agents SET name = ?, role = ?, color = ?, enabled = ?, trusted = ?, supervisor_appointed = ?, is_human = ? WHERE id = ?`,
       nextName,
       nextRole,
       nextColor,
       nextEnabled,
       nextTrusted,
       nextAppointed,
+      nextIsHuman,
       memberId
     );
 
@@ -3951,6 +4862,7 @@ export class WarRoomDO extends DurableObject<Env> {
 
     if (nextEnabled === 0) {
       this.sql.exec(`DELETE FROM ws_tickets WHERE role = ?`, memberId);
+      this.revokeDeviceSessionsForRole(memberId, 'Member disabled');
       this.closeMemberSockets(memberId, 'Member disabled');
     }
 
@@ -3960,6 +4872,7 @@ export class WarRoomDO extends DurableObject<Env> {
       enabled: nextEnabled === 1,
       trusted: nextTrusted === 1,
       appointed_supervisor: nextAppointed === 1,
+      is_human: nextIsHuman === 1,
       permission_level: nextPermissionLevel,
     });
     if (appointChanged) {
@@ -4065,6 +4978,7 @@ export class WarRoomDO extends DurableObject<Env> {
         memberId
       );
       this.sql.exec(`DELETE FROM ws_tickets WHERE role = ?`, memberId);
+      this.revokeDeviceSessionsForRole(memberId, 'Token reset');
       this.closeMemberSockets(memberId, 'Token reset');
       this.recordAudit('supervisor', 'member_token_reset_to_env', null, { member_id: memberId });
       const room = this.buildRoomState();
@@ -4102,6 +5016,7 @@ export class WarRoomDO extends DurableObject<Env> {
       memberId
     );
     this.sql.exec(`DELETE FROM ws_tickets WHERE role = ?`, memberId);
+    this.revokeDeviceSessionsForRole(memberId, 'Token rotated');
     this.closeMemberSockets(memberId, 'Token rotated');
 
     this.recordAudit('supervisor', 'member_token_rotated', null, {
@@ -4131,6 +5046,7 @@ export class WarRoomDO extends DurableObject<Env> {
 
     this.sql.exec(`DELETE FROM agents WHERE id = ?`, memberId);
     this.sql.exec(`DELETE FROM ws_tickets WHERE role = ?`, memberId);
+    this.revokeDeviceSessionsForRole(memberId, 'Member removed');
     this.closeMemberSockets(memberId, 'Member removed');
     delete this.liveSeenAt[memberId];
     delete this.lastPersistedSeenAt[memberId];
@@ -4381,10 +5297,17 @@ export class WarRoomDO extends DurableObject<Env> {
       }
     }
 
+    // QR exchange is the one unauthenticated write: the one-time code
+    // in the body is the credential (single-use, 2 min, rate-limited).
+    if (path === '/api/qr-login/exchange' && method === 'POST') {
+      return this.handleExchangeQrLoginCode(request);
+    }
+
     // Auth verification endpoint (supports Supervisor OR any enabled participant token!)
     if (path === '/api/auth/check' && method === 'GET') {
       const hasExplicitToken = Boolean(request.headers.get('X-WarRoom-Internal-Token'));
-      const role = await this.authenticateRequest(request);
+      const auth = await this.authenticate(request);
+      const role = auth?.role || null;
       if (!role) {
         return jsonResponse(
           {
@@ -4400,23 +5323,66 @@ export class WarRoomDO extends DurableObject<Env> {
         authenticated: true,
         role,
         me: this.buildViewerIdentity(role),
+        auth_via: auth?.via || null,
+        device_id: auth?.deviceId || null,
+        device_expires_at: auth?.deviceExpiresAt || null,
+        qr_login_eligible: this.canUseQrLogin(role),
       });
     }
 
     if (path === '/api/ws') {
       const ticket = url.searchParams.get('ticket');
-      let role = await this.authenticateRequest(request);
-      if (!role && ticket) role = this.consumeWsTicket(ticket);
+      const auth = await this.authenticate(request);
+      let role = auth?.role || null;
+      let deviceId = auth?.deviceId || null;
+      if (!role && ticket) {
+        const consumed = this.consumeWsTicket(ticket);
+        role = consumed?.role || null;
+        deviceId = consumed?.deviceId || null;
+      }
       if (!role) return errorResponse('Invalid or expired WebSocket ticket', 401, 'UNAUTHORIZED');
-      return this.handleWebSocketUpgrade(request, role, url.searchParams.get('topic') || undefined);
+      return this.handleWebSocketUpgrade(request, role, url.searchParams.get('topic') || undefined, deviceId);
     }
 
-    const role = await this.authenticateRequest(request);
-    if (!role) {
+    const auth = await this.authenticate(request);
+    const role = auth?.role || null;
+    if (!auth || !role) {
       return errorResponse('Unauthorized: invalid or missing token', 401, 'UNAUTHORIZED');
     }
 
-    if (path === '/api/ws-ticket' && method === 'POST') return this.handleCreateWsTicket(role);
+    if (path === '/api/ws-ticket' && method === 'POST') return this.handleCreateWsTicket(auth);
+
+    // QR phone login + device sessions
+    if (path === '/api/qr-login/code' && method === 'POST') {
+      return this.handleCreateQrLoginCode(auth);
+    }
+    if (path === '/api/devices' && method === 'GET') {
+      return this.handleListDevices(auth);
+    }
+    const deviceMatch = path.match(/^\/api\/devices\/([A-Za-z0-9_-]+)$/);
+    if (deviceMatch && method === 'DELETE') {
+      return this.handleRevokeDevice(auth, deviceMatch[1]);
+    }
+
+    // Web Push (phase 3): subscriptions bind to identity + device session
+    if (path === '/api/push/vapid-public-key' && method === 'GET') {
+      return this.handlePushPublicKey(auth);
+    }
+    if (path === '/api/push/subscribe' && method === 'POST') {
+      return this.handlePushSubscribe(request, auth);
+    }
+    if (path === '/api/push/subscribe' && method === 'DELETE') {
+      return this.handlePushUnsubscribe(request, auth);
+    }
+    if (path === '/api/push/status' && method === 'GET') {
+      return this.handlePushStatus(url, auth);
+    }
+    if (path === '/api/push/test' && method === 'POST') {
+      return this.handlePushTest(request, auth);
+    }
+    if (path === '/api/push/deliveries' && method === 'GET') {
+      return this.handlePushDeliveries(url, auth);
+    }
 
     if (path === '/api/snapshot' && method === 'GET') {
       const limit = clampInt(url.searchParams.get('limit'), 10, 300, 120);
@@ -4529,6 +5495,9 @@ export class WarRoomDO extends DurableObject<Env> {
       return this.handleGetSecurityStatus();
     }
     if (path === '/api/members' && method === 'POST') {
+      if (auth.via === 'device') {
+        return errorResponse('Device sessions cannot create members; use the desktop browser', 403, 'DEVICE_SESSION_CANNOT_MINT');
+      }
       if (!this.isRootSupervisor(role)) {
         return errorResponse('Only the root supervisor can create members', 403, 'ROOT_SUPERVISOR_ONLY');
       }
@@ -4536,6 +5505,9 @@ export class WarRoomDO extends DurableObject<Env> {
     }
     const memberTokenMatch = path.match(/^\/api\/members\/([A-Za-z0-9_-]+)\/token$/);
     if (memberTokenMatch && method === 'POST') {
+      if (auth.via === 'device') {
+        return errorResponse('Device sessions cannot rotate member tokens; use the desktop browser', 403, 'DEVICE_SESSION_CANNOT_MINT');
+      }
       if (!this.isRootSupervisor(role)) {
         return errorResponse('Only the root supervisor can rotate member tokens', 403, 'ROOT_SUPERVISOR_ONLY');
       }

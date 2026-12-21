@@ -72,6 +72,11 @@ const state = {
   ws: null,
   wsReconnectTimer: null,
   pingTimer: null,
+  authVia: null,
+  deviceId: null,
+  qrLoginEligible: false,
+  qrCountdownTimer: null,
+  bannerExpanded: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -605,7 +610,7 @@ function renderHeader() {
   $('turn-counter').textContent =
     r.mode === 'dispatch_only'
       ? `今日派單 ${r.daily_dispatches_used ?? 0} / ${r.max_daily_dispatches ?? 20}`
-      : `輪次 ${r.ai_turns_used} / ${r.max_ai_turns} · 日派單 ${r.daily_dispatches_used ?? 0}/${r.max_daily_dispatches ?? 20}`;
+      : `輪次 ${r.ai_turns_used}/${r.max_ai_turns} · 日派單 ${r.daily_dispatches_used ?? 0}/${r.max_daily_dispatches ?? 20}`;
 
   // Dynamic Presence Chips for ALL participants (click as Supervisor to quick-rename)
   const sup = isRootSupervisor();
@@ -643,10 +648,10 @@ function renderHeader() {
   // Pause/Resume button (Supervisor only)
   const pauseBtn = $('btn-pause-resume');
   if (effectivePhase === 'PAUSED') {
-    pauseBtn.textContent = '▶ 恢復運作';
+    pauseBtn.innerHTML = '<span class="btn-icon-glyph" aria-hidden="true">▶</span><span class="btn-label">恢復運作</span>';
     pauseBtn.className = 'btn btn-resume root-only';
   } else {
-    pauseBtn.textContent = '⏸ 暫停';
+    pauseBtn.innerHTML = '<span class="btn-icon-glyph" aria-hidden="true">⏸</span><span class="btn-label">暫停</span>';
     pauseBtn.className = 'btn btn-soft-danger root-only';
   }
   applyRoleVisibility();
@@ -727,14 +732,47 @@ function effectiveWakeStatus(w) {
   return w.status;
 }
 
+async function requestWake(target, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/api/wake', {
+      method: 'POST',
+      body: JSON.stringify({ topic_id: state.currentTopicId, target }),
+    });
+    if (Array.isArray(res.wake_requests)) {
+      for (const w of res.wake_requests) {
+        const i = state.wakeRequests.findIndex((x) => x.id === w.id);
+        if (i >= 0) state.wakeRequests[i] = w;
+        else state.wakeRequests.push(w);
+      }
+    }
+    renderWakeBar();
+    showToast('已請求喚醒，等待 hook 下一輪 poll（最多 20 秒）');
+  } catch (err) {
+    showToast(`喚醒失敗：${err.message}`);
+    renderWakeBar();
+  }
+}
+
+function closeWakeMenu() {
+  const menu = $('wake-menu');
+  const btn = $('btn-wake-menu');
+  if (menu) menu.classList.add('hidden');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
 function renderWakeBar() {
   const bar = $('wake-bar');
   if (!bar || !state.room) return;
+  const menuWrap = $('wake-menu-wrap');
   if (!isRootSupervisor()) {
     bar.classList.add('hidden');
+    if (menuWrap) menuWrap.classList.add('hidden');
+    closeWakeMenu();
     return;
   }
   bar.classList.remove('hidden');
+  if (menuWrap) menuWrap.classList.remove('hidden');
   const agents = getOrderedAgents().filter((a) => a.enabled);
   const topic = (state.room.topics || []).find((t) => t.id === state.currentTopicId);
   const buttons = agents
@@ -770,28 +808,42 @@ function renderWakeBar() {
     ${statuses ? `<span class="wake-statuses">${statuses}</span>` : '<span class="wake-statuses wake-idle">按下後最多等 hook 下一輪 poll（20 秒），狀態會依序顯示 hook 已醒／已讀／已回覆。</span>'}
   `;
   bar.querySelectorAll('[data-wake-target]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      btn.disabled = true;
-      try {
-        const res = await api('/api/wake', {
-          method: 'POST',
-          body: JSON.stringify({ topic_id: state.currentTopicId, target: btn.getAttribute('data-wake-target') }),
-        });
-        if (Array.isArray(res.wake_requests)) {
-          for (const w of res.wake_requests) {
-            const i = state.wakeRequests.findIndex((x) => x.id === w.id);
-            if (i >= 0) state.wakeRequests[i] = w;
-            else state.wakeRequests.push(w);
-          }
-        }
-        renderWakeBar();
-        showToast('已請求喚醒，等待 hook 下一輪 poll（最多 20 秒）');
-      } catch (err) {
-        showToast(`喚醒失敗：${err.message}`);
-        renderWakeBar();
-      }
-    });
+    btn.addEventListener('click', () => requestWake(btn.getAttribute('data-wake-target'), btn));
   });
+
+  // Mobile: single ⚡ button opens a member menu (same targets/statuses).
+  const menuBtn = $('btn-wake-menu');
+  const menu = $('wake-menu');
+  if (menuBtn) menuBtn.textContent = anyActive ? '⚡ 喚醒中 ▾' : '⚡ 喚醒 ▾';
+  if (menu) {
+    const items = agents
+      .map((ag) => {
+        const w = latestWakeFor(ag.id);
+        const st = effectiveWakeStatus(w);
+        const active = st && WAKE_ACTIVE.includes(st);
+        const statusLine = w
+          ? `<span class="wake-menu-status wake-${escapeHtml(st)}">${escapeHtml(WAKE_STATUS_LABELS[st] || st)} · ${escapeHtml(formatTime(w.requested_at))}</span>`
+          : '';
+        return `<button type="button" role="menuitem" class="wake-menu-item" data-wake-target="${escapeHtml(ag.id)}" ${active ? 'disabled' : ''}>
+          <span class="wake-menu-name">${active ? `已請求喚醒 ${escapeHtml(ag.name)}（等待中）` : `⚡ 喚醒 ${escapeHtml(ag.name)}`}</span>
+          ${statusLine}
+        </button>`;
+      })
+      .join('');
+    menu.innerHTML = `
+      ${items}
+      <button type="button" role="menuitem" class="wake-menu-item wake-menu-all" data-wake-target="all" ${anyActive ? 'disabled' : ''}>
+        <span class="wake-menu-name">⚡ 喚醒全員</span>
+      </button>
+      <div class="wake-menu-hint">按下後最多等 hook 下一輪 poll（20 秒），狀態會依序顯示 hook 已醒／已讀／已回覆。</div>
+    `;
+    menu.querySelectorAll('[data-wake-target]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        closeWakeMenu();
+        requestWake(btn.getAttribute('data-wake-target'), btn);
+      });
+    });
+  }
 }
 
 function renderQuickChips() {
@@ -907,19 +959,35 @@ function scrollToMessage(msgId) {
   setTimeout(() => el.classList.remove('is-highlighted'), 1600);
 }
 
+function applyBannerExpanded() {
+  const banner = $('action-banner');
+  banner.classList.toggle('is-expanded', state.bannerExpanded);
+  $('banner-detail').classList.toggle('hidden', !state.bannerExpanded);
+  const toggle = $('banner-toggle');
+  toggle.setAttribute('aria-expanded', String(state.bannerExpanded));
+  toggle.setAttribute('aria-label', state.bannerExpanded ? '收起詳情' : '展開詳情');
+}
+
 function renderBanner() {
   const banner = $('action-banner');
   const actions = $('banner-actions');
+  const detailActions = $('banner-detail-actions');
   if (!state.room) {
     banner.classList.add('hidden');
     return;
   }
+  $('banner-toggle').onclick = () => {
+    state.bannerExpanded = !state.bannerExpanded;
+    applyBannerExpanded();
+  };
+  applyBannerExpanded();
 
   const currentTopic = (state.room.topics || []).find((t) => t.id === state.currentTopicId);
   const phase = currentTopic?.phase || state.room.phase;
   const proposedCount = state.tasks.filter((t) => t.status === 'proposed').length;
   banner.classList.remove('is-paused');
   actions.innerHTML = '';
+  detailActions.innerHTML = '';
 
   if (phase === 'PAUSED') {
     banner.classList.remove('hidden');
@@ -939,7 +1007,7 @@ function renderBanner() {
   if (phase === 'AWAITING_CONFIRM' && isSupervisor()) {
     banner.classList.remove('hidden');
     $('banner-title').textContent =
-      proposedCount > 0 ? `有 ${proposedCount} 項分工草案等待你確認` : '本輪討論已收斂，等待指示';
+      proposedCount > 0 ? `⚠ ${proposedCount} 項草案待確認` : '本輪討論已收斂，等待指示';
     $('banner-desc').textContent =
       proposedCount > 0
         ? '點擊右側條列可檢視詳情與調整範圍，拍板後立即啟動平行執行。'
@@ -968,7 +1036,7 @@ function renderBanner() {
         showToast(err.message);
       }
     };
-    actions.appendChild(moreBtn);
+    detailActions.appendChild(moreBtn);
     return;
   }
 
@@ -1679,6 +1747,7 @@ function renderMembersTab() {
               <span class="mono-pill-soft">${m.kind === 'builtin' ? '內建' : m.trusted ? '外部 · 信任成員' : '外部 · 普通成員'}</span>
               <span class="mono-pill-soft level-pill">${levelIcon(m.permission_level, 15)}等級：${escapeHtml(memberLevelLabel(m))}</span>
               ${m.appointed_supervisor ? `<span class="assignee-tag tag-supervisor level-pill">${levelIcon('supervisor', 14)}指派監督者</span>` : ''}
+              ${m.kind !== 'builtin' ? `<span class="mono-pill-soft">${m.is_human ? '人類成員' : 'AI 成員'}</span>` : ''}
             </div>
             <div class="control-group">
               ${isRootSupervisor() ? `<button type="button" class="btn btn-soft btn-xs" data-toggle-member="${escapeHtml(m.id)}" data-next-enabled="${m.enabled ? '0' : '1'}">
@@ -1686,6 +1755,7 @@ function renderMembersTab() {
               </button>` : ''}
               ${m.kind !== 'builtin' && isRootSupervisor() ? `<button type="button" class="btn btn-soft btn-xs" data-toggle-trust="${escapeHtml(m.id)}" data-next-trusted="${m.trusted ? '0' : '1'}">${m.trusted ? '降回普通成員' : '升級為信任成員'}</button>` : ''}
               ${isRootSupervisor() ? `<button type="button" class="btn btn-soft btn-xs" data-toggle-supervisor="${escapeHtml(m.id)}" data-next-appointed="${m.appointed_supervisor ? '0' : '1'}">${m.appointed_supervisor ? '撤銷監督者' : '指派為監督者'}</button>` : ''}
+              ${m.kind !== 'builtin' && isRootSupervisor() ? `<button type="button" class="btn btn-soft btn-xs" data-toggle-human="${escapeHtml(m.id)}" data-next-human="${m.is_human ? '0' : '1'}">${m.is_human ? '改標 AI' : '標記人類'}</button>` : ''}
               ${isRootSupervisor() ? `<button type="button" class="btn btn-soft-danger btn-xs" data-delete-member="${escapeHtml(m.id)}">
                 移除
               </button>` : ''}
@@ -1770,6 +1840,25 @@ function renderMembersTab() {
         });
         showToast(enabled ? `已啟用 ${id}` : `已停用 ${id}（其 Token 立即失效）`);
         await loadSecurityStatus();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  });
+
+  wrap.querySelectorAll('[data-toggle-human]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-toggle-human');
+      const isHuman = btn.getAttribute('data-next-human') === '1';
+      try {
+        const res = await api(`/api/members/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ is_human: isHuman }),
+        });
+        if (res.room) state.room = res.room;
+        renderAll(false);
+        await loadSecurityStatus();
+        showToast(isHuman ? '已標記為人類成員，可用 QR 登入手機' : '已改標為 AI 成員');
       } catch (err) {
         showToast(err.message);
       }
@@ -2084,6 +2173,270 @@ function renderAll(scrollToBottom = false) {
   renderMemberLevels();
 }
 
+/* ---------- QR phone login + device sessions ---------- */
+const DEVICE_NAME_LABELS = {
+  iphone: 'iPhone',
+  ipad: 'iPad',
+  android_phone: 'Android 手機',
+  android_tablet: 'Android 平板',
+  windows_pc: 'Windows 電腦',
+  mac: 'Mac',
+  linux_pc: 'Linux 電腦',
+  device: '裝置',
+};
+
+function formatDateTime(ts) {
+  if (!ts) return '—';
+  return new Date(ts).toLocaleString(window.__warroomLang === 'en' ? 'en-US' : 'zh-TW', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+function updateQrLoginVisibility() {
+  const area = $('qr-login-area');
+  const unavailable = $('qr-login-unavailable');
+  const deviceNote = $('qr-login-device-note');
+  if (!area) return;
+  const onDevice = state.authVia === 'device';
+  area.classList.toggle('hidden', !state.qrLoginEligible || onDevice);
+  unavailable.classList.toggle('hidden', state.qrLoginEligible);
+  deviceNote.classList.toggle('hidden', !(state.qrLoginEligible && onDevice));
+}
+
+async function generateQrLoginCode() {
+  const btn = $('btn-qr-generate');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/qr-login/code', { method: 'POST' });
+    const url = `${location.origin}/#qr=${res.code}`;
+    const canvas = $('qr-login-canvas');
+    if (!window.WarRoomQR || !window.WarRoomQR.draw(canvas, url)) {
+      throw new Error('QR 產生失敗，請重新整理頁面再試');
+    }
+    $('qr-login-display').classList.remove('hidden');
+    $('qr-login-hint').textContent = '用手機相機掃描上方 QR 即可登入。';
+    canvas.style.opacity = '1';
+    clearInterval(state.qrCountdownTimer);
+    const tick = () => {
+      const remainMs = res.expires_at - Date.now();
+      if (remainMs <= 0) {
+        clearInterval(state.qrCountdownTimer);
+        $('qr-login-countdown').textContent = '0:00';
+        $('qr-login-hint').textContent = 'QR 已過期，請按「重新產生」。';
+        canvas.style.opacity = '0.25';
+        return;
+      }
+      const sec = Math.ceil(remainMs / 1000);
+      $('qr-login-countdown').textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+    };
+    tick();
+    state.qrCountdownTimer = setInterval(tick, 500);
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function loadDevices() {
+  const wrap = $('devices-list');
+  if (!wrap || !state.me) return;
+  updateQrLoginVisibility();
+  try {
+    const res = await api('/api/devices');
+    const devices = res.devices || [];
+    if (devices.length === 0) {
+      wrap.innerHTML = '<p class="field-hint">目前沒有已登入的手機裝置。</p>';
+      return;
+    }
+    wrap.innerHTML = devices
+      .map(
+        (d) => `
+        <div class="member-card">
+          <div class="member-card-head">
+            <div class="member-id-group">
+              <strong>${escapeHtml(DEVICE_NAME_LABELS[d.device_name] || d.device_name)}</strong>
+              ${d.is_current ? '<span class="mono-pill-soft">本裝置</span>' : ''}
+              <span class="mono-pill-soft">${escapeHtml(d.owner_name || d.role)}</span>
+            </div>
+            <button type="button" class="btn btn-soft-danger btn-xs" data-revoke-device="${escapeHtml(d.id)}">撤銷</button>
+          </div>
+          <div class="sec-row-sub">登入時間：${escapeHtml(formatDateTime(d.created_at))} · 最後活躍：${escapeHtml(formatDateTime(d.last_seen_at))} · 到期：${escapeHtml(formatDateTime(d.expires_at))}</div>
+        </div>`
+      )
+      .join('');
+    wrap.querySelectorAll('[data-revoke-device]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!confirm('確定撤銷這台裝置？撤銷後該裝置立即被登出。')) return;
+        try {
+          await api(`/api/devices/${btn.getAttribute('data-revoke-device')}`, { method: 'DELETE' });
+          showToast('裝置已撤銷');
+          await loadDevices();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+  } catch (err) {
+    wrap.innerHTML = `<p class="field-hint">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+
+/* ---------- Web Push notifications ---------- */
+function b64urlToUint8Array(text) {
+  const norm = text.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = norm + '='.repeat((4 - (norm.length % 4)) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function pushSupported() {
+  return (
+    'serviceWorker' in navigator &&
+    'PushManager' in window &&
+    'Notification' in window &&
+    window.isSecureContext
+  );
+}
+
+function isIosNotInstalled() {
+  const ua = navigator.userAgent || '';
+  const ios = /iphone|ipad|ipod/i.test(ua);
+  const standalone =
+    window.matchMedia('(display-mode: standalone)').matches ||
+    window.navigator.standalone === true;
+  return ios && !standalone;
+}
+
+async function currentPushSubscription() {
+  if (!pushSupported()) return null;
+  const registration = await Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise((resolve) => setTimeout(() => resolve(null), 3000)),
+  ]);
+  if (!registration) return null;
+  return registration.pushManager.getSubscription();
+}
+
+async function refreshPushStatus() {
+  const statusEl = $('push-status');
+  const toggleBtn = $('btn-push-toggle');
+  const testBtn = $('btn-push-test');
+  if (!statusEl || !toggleBtn) return;
+  testBtn?.classList.add('hidden');
+  if (!state.me) return;
+  if (!pushSupported()) {
+    statusEl.textContent = isIosNotInstalled()
+      ? 'iPhone 需先加入主畫面，再從主畫面圖示打開才能開啟推播（iOS 16.4 以上）。'
+      : '此瀏覽器不支援推播通知。';
+    toggleBtn.disabled = true;
+    toggleBtn.textContent = '開啟推播';
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    statusEl.textContent = '推播已被瀏覽器封鎖，請到瀏覽器網站設定允許通知後再回來開啟。';
+    toggleBtn.disabled = true;
+    toggleBtn.textContent = '開啟推播';
+    return;
+  }
+  try {
+    const sub = await currentPushSubscription();
+    let subscribed = false;
+    if (sub) {
+      const res = await api(
+        `/api/push/status?endpoint=${encodeURIComponent(sub.endpoint)}`
+      );
+      subscribed = Boolean(res.subscribed);
+    }
+    if (subscribed) {
+      statusEl.textContent = '這台裝置的推播已開啟。';
+      toggleBtn.textContent = '關閉推播';
+      toggleBtn.disabled = false;
+      testBtn?.classList.remove('hidden');
+    } else {
+      statusEl.textContent = '這台裝置尚未開啟推播。';
+      toggleBtn.textContent = '開啟推播';
+      toggleBtn.disabled = false;
+    }
+  } catch (err) {
+    statusEl.textContent = err.message;
+    toggleBtn.disabled = false;
+  }
+}
+
+async function togglePush() {
+  const toggleBtn = $('btn-push-toggle');
+  toggleBtn.disabled = true;
+  try {
+    const existing = await currentPushSubscription();
+    if (existing) {
+      const res = await api(
+        `/api/push/status?endpoint=${encodeURIComponent(existing.endpoint)}`
+      );
+      if (res.subscribed) {
+        await api('/api/push/subscribe', {
+          method: 'DELETE',
+          body: JSON.stringify({ endpoint: existing.endpoint }),
+        });
+        await existing.unsubscribe();
+        showToast('推播已關閉');
+        await refreshPushStatus();
+        return;
+      }
+    }
+    // Permission is only ever requested from this explicit tap.
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') {
+      showToast('未允許通知，推播沒有開啟');
+      await refreshPushStatus();
+      return;
+    }
+    const keyRes = await api('/api/push/vapid-public-key');
+    const registration = await navigator.serviceWorker.ready;
+    if (!registration) throw new Error('Service Worker 尚未就緒，請重新整理後再試');
+    const sub =
+      existing ||
+      (await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: b64urlToUint8Array(keyRes.public_key),
+      }));
+    await api('/api/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify({
+        subscription: sub.toJSON(),
+        lang: window.__warroomLang === 'en' ? 'en' : 'zh',
+      }),
+    });
+    showToast('推播已開啟');
+    await refreshPushStatus();
+  } catch (err) {
+    showToast(err.message);
+    await refreshPushStatus();
+  } finally {
+    toggleBtn.disabled = false;
+  }
+}
+
+async function sendTestPush() {
+  try {
+    const sub = await currentPushSubscription();
+    await api('/api/push/test', {
+      method: 'POST',
+      body: JSON.stringify({ endpoint: sub?.endpoint || '' }),
+    });
+    showToast('測試推播已送出');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
 function showAuthGate(errorMsg = '') {
   $('auth-gate').classList.remove('hidden');
   $('app-shell').classList.add('hidden');
@@ -2101,7 +2454,20 @@ function showAppShell() {
   $('app-shell').classList.remove('hidden');
 }
 
-function logout() {
+async function logout() {
+  // Signing out on a phone also revokes its device session server-side.
+  if (state.authVia === 'device' && state.deviceId && state.token) {
+    try {
+      await Promise.race([
+        api(`/api/devices/${state.deviceId}`, { method: 'DELETE' }),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+    } catch {
+      // Local sign-out proceeds regardless.
+    }
+  }
+  state.authVia = null;
+  state.deviceId = null;
   localStorage.removeItem(STORAGE_KEY);
   localStorage.removeItem(LEGACY_STORAGE_KEY);
   state.token = null;
@@ -2126,6 +2492,9 @@ async function tryAuthenticate(token, remember = false) {
   if (!res.authenticated) {
     throw new Error(res.error || 'Token 無效或已停用');
   }
+  state.authVia = res.auth_via || null;
+  state.deviceId = res.device_id || null;
+  state.qrLoginEligible = Boolean(res.qr_login_eligible);
   state.me = res.me || {
     id: res.role,
     name: res.role,
@@ -2192,6 +2561,19 @@ function bindEvents() {
     const phase = currentTopic?.phase || state.room?.phase;
     if (phase === 'PAUSED') resumeRoom();
     else pauseRoom();
+  });
+
+  // Mobile wake menu toggle (desktop uses the wake bar).
+  $('btn-wake-menu')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const menu = $('wake-menu');
+    const willOpen = menu.classList.contains('hidden');
+    menu.classList.toggle('hidden', !willOpen);
+    $('btn-wake-menu').setAttribute('aria-expanded', String(willOpen));
+  });
+  document.addEventListener('click', (e) => {
+    const wrap = $('wake-menu-wrap');
+    if (wrap && !wrap.contains(e.target)) closeWakeMenu();
   });
 
   $('btn-participant-logout').addEventListener('click', logout);
@@ -2337,6 +2719,8 @@ function bindEvents() {
     $('settings-modal').classList.remove('hidden');
     applyRoleVisibility();
     await loadSecurityStatus();
+    loadDevices();
+    refreshPushStatus();
   });
 
   $('btn-close-settings').addEventListener('click', () => {
@@ -2347,6 +2731,7 @@ function bindEvents() {
   document.querySelectorAll('.settings-tab').forEach((btn) => {
     btn.addEventListener('click', () => {
       switchSettingsTab(btn.getAttribute('data-stab'));
+      if (btn.getAttribute('data-stab') === 'devices') { loadDevices(); refreshPushStatus(); }
     });
   });
 
@@ -2378,6 +2763,11 @@ function bindEvents() {
 
   // Add New Unlimited Member
   $('btn-refresh-member-audit')?.addEventListener('click', () => loadMemberAudit());
+  $('btn-qr-generate')?.addEventListener('click', generateQrLoginCode);
+  $('btn-qr-regenerate')?.addEventListener('click', generateQrLoginCode);
+  $('btn-refresh-devices')?.addEventListener('click', loadDevices);
+  $('btn-push-toggle')?.addEventListener('click', togglePush);
+  $('btn-push-test')?.addEventListener('click', sendTestPush);
 
   $('add-member-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -2386,6 +2776,7 @@ function bindEvents() {
     const id = $('new-member-id').value.trim();
     const color = $('new-member-color').value;
     const customToken = $('new-member-token').value.trim();
+    const isHuman = $('new-member-human')?.checked === true;
 
     if (!name) return;
     try {
@@ -2397,6 +2788,7 @@ function bindEvents() {
           id: id || undefined,
           color,
           custom_token: customToken || undefined,
+          is_human: isHuman,
         }),
       });
       if (res.room) state.room = res.room;
@@ -2404,6 +2796,7 @@ function bindEvents() {
       $('new-member-role').value = '';
       $('new-member-id').value = '';
       $('new-member-token').value = '';
+      if ($('new-member-human')) $('new-member-human').checked = false;
       showRevealedToken(res.member.id, res.member.name, res.one_time_token);
       showToast(`已加入「${res.member.name}」（預設停用，adapter 驗證後再按啟用）`);
       await loadSecurityStatus();
@@ -2608,6 +3001,7 @@ function bindEvents() {
   }
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      closeWakeMenu();
       if (!$('token-reveal-modal').classList.contains('hidden')) {
         closeRevealedTokenModal();
         return;
@@ -2621,6 +3015,42 @@ function bindEvents() {
 
 async function boot() {
   bindEvents();
+  const viewParam = new URLSearchParams(location.search).get('view');
+  if (viewParam === 'tasks' || viewParam === 'chat') {
+    document.querySelectorAll('.mobile-tab').forEach((t) => {
+      t.classList.toggle('active', t.getAttribute('data-pane') === viewParam);
+    });
+    $('pane-chat')?.classList.toggle('active', viewParam === 'chat');
+    $('pane-tasks')?.classList.toggle('active', viewParam === 'tasks');
+  }
+  // QR phone login: the one-time code rides in the URL fragment (never
+  // sent to the server in the page request). Read it, scrub it from the
+  // address bar/history immediately, then exchange it for a device
+  // session token.
+  const qrMatch = location.hash.match(/^#qr=([0-9a-f]{48})$/);
+  if (qrMatch) {
+    history.replaceState(null, '', location.pathname + location.search);
+    try {
+      const res = await fetch('/api/qr-login/exchange', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: qrMatch[1] }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.device_token) {
+        throw new Error(data.error || 'QR 登入失敗');
+      }
+      localStorage.setItem(STORAGE_KEY, data.device_token);
+      await tryAuthenticate(data.device_token, true);
+      showToast('手機登入成功，30 天內不用重登');
+      return;
+    } catch (err) {
+      showAuthGate(
+        `QR 登入失敗：${err.message}。QR 只能用一次且 2 分鐘內有效，請回桌面設定頁重新產生再掃。`
+      );
+      return;
+    }
+  }
   const saved =
     localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
   try {
@@ -2630,4 +3060,63 @@ async function boot() {
   }
 }
 
+/* ---------- PWA: Service Worker registration + update prompt ---------- */
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  // Only on secure contexts (https or localhost); file:// etc. skip silently.
+  if (!window.isSecureContext) return;
+
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloading) return;
+    reloading = true;
+    window.location.reload();
+  });
+
+  const showUpdatePrompt = (worker) => {
+    const bar = $('pwa-update');
+    if (!bar || !worker) return;
+    bar.classList.remove('hidden');
+    $('pwa-update-btn').onclick = () => {
+      bar.classList.add('hidden');
+      worker.postMessage({ type: 'SKIP_WAITING' });
+    };
+    $('pwa-update-dismiss').onclick = () => bar.classList.add('hidden');
+  };
+
+  window.addEventListener('load', async () => {
+    try {
+      const registration = await navigator.serviceWorker.register('/sw.js', {
+        scope: '/',
+        updateViaCache: 'none',
+      });
+      // A new version may already be waiting from a previous visit.
+      if (registration.waiting && navigator.serviceWorker.controller) {
+        showUpdatePrompt(registration.waiting);
+      }
+      registration.addEventListener('updatefound', () => {
+        const installing = registration.installing;
+        if (!installing) return;
+        installing.addEventListener('statechange', () => {
+          if (
+            installing.state === 'installed' &&
+            navigator.serviceWorker.controller
+          ) {
+            showUpdatePrompt(installing);
+          }
+        });
+      });
+      // Check for a newer SW when the app returns to the foreground.
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          registration.update().catch(() => {});
+        }
+      });
+    } catch {
+      /* SW is an enhancement; the room must work without it. */
+    }
+  });
+}
+
 boot();
+registerServiceWorker();

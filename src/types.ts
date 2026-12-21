@@ -77,6 +77,7 @@ export interface AgentPresence {
   kind: AgentKind;
   trusted: boolean;
   appointed_supervisor: boolean;
+  is_human: boolean;
   permission_level: PermissionLevel;
   name: string;
   role: string;
@@ -218,6 +219,7 @@ export interface SecurityStatus {
     kind: AgentKind;
     trusted: boolean;
     appointed_supervisor: boolean;
+    is_human: boolean;
     permission_level: PermissionLevel;
     token_source: 'custom' | 'env' | 'none';
     token_updated_at: number | null;
@@ -297,6 +299,8 @@ export interface Env {
   ALLOW_E2E_ROOMS?: string;
   // Local e2e only: shorten wake expiry (ms); production default is 5 minutes
   WAKE_EXPIRY_MS?: string;
+  // Local e2e only: shorten QR login code TTL (ms); production default is 2 minutes
+  QR_CODE_TTL_MS?: string;
   DEFAULT_ROOM_ID?: string;
   DEFAULT_MUSE_A_NAME?: string;
   DEFAULT_MUSE_A_ROLE?: string;

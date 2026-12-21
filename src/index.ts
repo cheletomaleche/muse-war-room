@@ -81,10 +81,12 @@ export default {
       const cfAccessSupervisor = await verifyCloudflareAccessSupervisor(request, env);
       const token = extractRequestToken(request);
       const isAuthCheck = url.pathname === '/api/auth/check';
+      // QR exchange carries its one-time code in the body, no token yet.
+      const isQrExchange = url.pathname === '/api/qr-login/exchange';
       const isWsWithTicket = url.pathname === '/api/ws' && Boolean(url.searchParams.get('ticket'));
 
       // Fast-reject completely unauthenticated API probes at edge before waking DO
-      if (!cfAccessSupervisor && !token && !isAuthCheck && !isWsWithTicket) {
+      if (!cfAccessSupervisor && !token && !isAuthCheck && !isWsWithTicket && !isQrExchange) {
         return new Response(
           JSON.stringify({ ok: false, error: 'Unauthorized: invalid or missing token' }),
           {
@@ -139,6 +141,7 @@ export default {
       '.jpg': 'image/jpeg',
       '.webp': 'image/webp',
       '.ico': 'image/x-icon',
+      '/manifest.json': 'application/manifest+json; charset=utf-8',
     };
     const ext = url.pathname.includes('.')
       ? url.pathname.slice(url.pathname.lastIndexOf('.')).toLowerCase()
@@ -147,6 +150,12 @@ export default {
     if (!forcedType || assetResponse.status >= 300) return assetResponse;
     const headers = new Headers(assetResponse.headers);
     headers.set('content-type', forcedType);
+    // The Service Worker script itself must never be HTTP-cached, or
+    // browsers may keep running a stale SW and miss updates.
+    if (url.pathname === '/sw.js') {
+      headers.set('cache-control', 'no-cache');
+      headers.set('service-worker-allowed', '/');
+    }
     return new Response(assetResponse.body, {
       status: assetResponse.status,
       statusText: assetResponse.statusText,

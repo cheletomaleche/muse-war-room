@@ -929,8 +929,9 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 12px 18px;
+  gap: 8px;
+  min-height: 40px;
+  padding: 4px 10px 4px 14px;
   background: var(--warn-soft);
   color: var(--warn);
   flex-shrink: 0;
@@ -942,10 +943,47 @@ body {
   color: var(--danger);
 }
 
-.banner-text {
+.banner-toggle {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 2px;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+#banner-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.banner-chevron {
+  flex: none;
+  font-size: 12px;
+  transition: transform 0.15s ease;
+}
+
+.action-banner.is-expanded .banner-chevron {
+  transform: rotate(180deg);
+}
+
+.banner-detail {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 2px 2px 6px;
   font-size: 13px;
 }
 
@@ -2154,3 +2192,296 @@ body {
   align-items: center;
   min-width: 0;
 }
+
+/* ==================== PWA Phase 1: update prompt + mobile polish ==================== */
+.pwa-update {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 400;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-pill);
+  background: var(--sup-bg);
+  color: var(--sup-ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  box-shadow: 0 12px 32px rgba(20, 22, 26, 0.28);
+  max-width: calc(100vw - 24px);
+  white-space: nowrap;
+}
+.pwa-update.hidden { display: none; }
+
+@media (max-width: 960px) {
+  .app-shell {
+    padding:
+      calc(8px + env(safe-area-inset-top, 0px))
+      calc(10px + env(safe-area-inset-right, 0px))
+      calc(10px + env(safe-area-inset-bottom, 0px))
+      calc(10px + env(safe-area-inset-left, 0px));
+  }
+  .mobile-tab {
+    min-height: 44px;
+    font-size: 14px;
+  }
+}
+
+@media (max-width: 640px) {
+  .app-shell { gap: 8px; }
+  .topbar { gap: 8px; padding: 2px 2px 0; }
+
+  /* Wake bar: one horizontally scrollable row instead of wrapping tall. */
+  .wake-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .wake-bar::-webkit-scrollbar { display: none; }
+  .wake-btn {
+    min-height: 44px;
+    padding: 8px 14px;
+    flex-shrink: 0;
+  }
+  .wake-statuses { flex-wrap: nowrap; flex-shrink: 0; }
+
+  /* 16px inputs stop iOS Safari from auto-zooming on focus. */
+  .composer-input,
+  .text-input,
+  input[type='text'],
+  input[type='password'],
+  input[type='search'],
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  .composer-dock {
+    padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+  .composer-send {
+    min-height: 44px;
+    padding: 10px 18px;
+  }
+  .chip {
+    min-height: 36px;
+    padding: 7px 12px;
+  }
+  .btn { min-height: 40px; }
+  .btn-sm { min-height: 36px; }
+
+  .msg-row { max-width: 96%; }
+  .quick-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .quick-chips::-webkit-scrollbar { display: none; }
+  .chip { flex-shrink: 0; }
+
+  .auth-card {
+    margin:
+      env(safe-area-inset-top, 0px)
+      env(safe-area-inset-right, 0px)
+      env(safe-area-inset-bottom, 0px)
+      env(safe-area-inset-left, 0px);
+  }
+}
+
+/* ==================== Mobile compact header + wake menu ==================== */
+.wake-menu-wrap { display: none; }
+.wake-menu-btn {
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--sup-bg);
+  color: var(--sup-ink);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 700;
+  padding: 7px 14px;
+  min-height: 40px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.wake-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  width: min(280px, calc(100vw - 24px));
+  background: var(--bg-surface);
+  border-radius: 14px;
+  box-shadow: 0 16px 40px rgba(20, 22, 26, 0.22);
+  padding: 6px;
+  z-index: 300;
+}
+.wake-menu.hidden { display: none; }
+.wake-menu-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  padding: 10px 12px;
+  min-height: 44px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.wake-menu-item:hover:not(:disabled),
+.wake-menu-item:active:not(:disabled) { background: var(--bg-surface-muted); }
+.wake-menu-item:disabled { opacity: 0.55; cursor: default; }
+.wake-menu-status { font-size: 11.5px; font-weight: 500; color: var(--ink-muted); }
+.wake-menu-status.wake-pending,
+.wake-menu-status.wake-hook_awake,
+.wake-menu-status.wake-read { color: var(--warn); }
+.wake-menu-status.wake-replied { color: var(--ok); }
+.wake-menu-status.wake-blocked_by_turn,
+.wake-menu-status.wake-expired { color: var(--danger); }
+.wake-menu-hint {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+  padding: 6px 12px 8px;
+}
+
+@media (max-width: 640px) {
+  .app-shell { gap: 6px; }
+
+  /* Header rows 1-2 of 3: title/mode/icons, then phase/presence/turns.
+     Existing containers flatten so every control keeps its function. */
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px 6px;
+    padding: 0 2px;
+  }
+  .topbar::after { content: ''; flex-basis: 100%; height: 0; order: 7; }
+  .topbar-left, .topbar-right, .brand-title-row, .meta-strip, .control-group {
+    display: contents;
+  }
+  .room-title {
+    order: 1;
+    font-size: 15px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 34vw;
+  }
+  #btn-rename-room, .viewer-badge { display: none !important; }
+  #topbar-mode-select, #mode-badge {
+    order: 2;
+    flex: 1 1 0;
+    min-width: 0;
+    font-size: 12.5px;
+    padding: 4px 8px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #ws-status { order: 3; padding: 3px 6px; }
+  #ws-status.conn-online { display: none; }
+  #btn-pause-resume, #btn-participant-logout { order: 5; }
+  #btn-settings { order: 6; }
+  #btn-pause-resume, #btn-settings, #btn-participant-logout {
+    width: 38px;
+    height: 38px;
+    min-height: 38px;
+    padding: 0;
+    border-radius: 50%;
+    font-size: 15px;
+    flex-shrink: 0;
+  }
+  #btn-pause-resume .btn-label,
+  #btn-settings .btn-label,
+  #btn-participant-logout .btn-label { display: none; }
+
+  #phase-badge {
+    order: 8;
+    font-size: 10.5px;
+    padding: 2px 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .presence-group {
+    order: 9;
+    flex: 1 1 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    min-width: 0;
+    gap: 2px;
+  }
+  .presence-group::-webkit-scrollbar { display: none; }
+  .presence-chip {
+    padding: 2px 3px;
+    background: transparent;
+    font-size: 11px;
+    gap: 3px;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .presence-state { font-size: 10.5px; }
+  #turn-counter {
+    order: 10;
+    background: transparent;
+    padding: 0;
+    font-size: 10.5px;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  /* Header row 3 of 3: topic tabs + new topic + single wake button. */
+  .topic-bar { min-height: 0; gap: 6px; padding: 0 2px; position: relative; }
+  .topic-tab { padding: 6px 10px; min-height: 40px; font-size: 13px; }
+  .topic-add-btn { padding: 6px 8px; min-height: 40px; }
+  .wake-menu-wrap { display: block; position: relative; flex-shrink: 0; }
+  .wake-bar { display: none !important; }
+
+  .mobile-tabs { padding: 3px; }
+  .mobile-tab { min-height: 42px; padding: 6px 12px; }
+}
+
+/* QR phone login */
+.qr-login-display {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.qr-login-display canvas {
+  width: 264px;
+  height: 264px;
+  max-width: 80vw;
+  border-radius: 12px;
+  border: 1px solid var(--border, #e5e0d5);
+  background: #fff;
+}
+.qr-login-countdown {
+  font-variant-numeric: tabular-nums;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+/* Web Push settings */
+.push-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.push-row .spacer { flex: 1; }
+.push-row .btn { min-height: 40px; }

@@ -1856,8 +1856,358 @@ async function run() {
   assert.ok(!appJs28.text.includes('重新啟用監督者'), 'no re-activation flow remains');
   assert.ok(index28.text.includes('Audit 公開唯讀'), 'audit labelled public read-only');
 
+
+  // 29. QR phone login + device sessions
+  // AI members cannot mint QR codes; root supervisor can.
+  assert.equal(
+    (await req('/api/qr-login/code', { method: 'POST', token: A_TOKEN })).status,
+    403, 'AI member cannot create QR login code'
+  );
+  const qrCode = await req('/api/qr-login/code', { method: 'POST', token: SUP_TOKEN });
+  assert.equal(qrCode.status, 200, 'supervisor creates QR login code');
+  assert.match(qrCode.json.code, /^[0-9a-f]{48}$/, 'exchange code is 24 random bytes hex');
+  assert.ok(qrCode.json.expires_at > Date.now(), 'code expiry in future');
+  // Exchange without any token (phone scan), Android UA -> device name.
+  const exchange = await req('/api/qr-login/exchange', {
+    method: 'POST',
+    body: { code: qrCode.json.code },
+    headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36' },
+  });
+  assert.equal(exchange.status, 200, 'exchange succeeds without token');
+  assert.equal(exchange.json.role, 'supervisor');
+  assert.equal(exchange.json.device_name, 'android_phone');
+  assert.ok(exchange.json.device_token.startsWith('mwr_dev_'), 'device session token issued');
+  assert.ok(
+    exchange.json.expires_at > Date.now() + 29 * 24 * 3600_000,
+    'device session ~30 day expiry'
+  );
+  const DEV_TOKEN = exchange.json.device_token;
+  const DEV_ID = exchange.json.device_id;
+  // Single use: replaying the same code fails.
+  assert.equal(
+    (await req('/api/qr-login/exchange', { method: 'POST', body: { code: qrCode.json.code } })).status,
+    401, 'exchange code is single-use'
+  );
+  // Device session authenticates with supervisor identity + ws-ticket flow.
+  const devCheck = await req('/api/auth/check', { token: DEV_TOKEN });
+  assert.equal(devCheck.json.authenticated, true, 'device session authenticates');
+  assert.equal(devCheck.json.role, 'supervisor');
+  assert.equal(devCheck.json.auth_via, 'device');
+  assert.equal(devCheck.json.device_id, DEV_ID);
+  assert.equal(
+    (await req('/api/snapshot', { token: DEV_TOKEN })).status, 200,
+    'device session can read snapshot'
+  );
+  const devTicket = await req('/api/ws-ticket', { method: 'POST', token: DEV_TOKEN });
+  assert.equal(devTicket.status, 200, 'device session can mint ws ticket');
+  // Device session cannot mint new credentials (revocation must stick).
+  assert.equal(
+    (await req('/api/qr-login/code', { method: 'POST', token: DEV_TOKEN })).status,
+    403, 'device session cannot create QR codes'
+  );
+  assert.equal(
+    (await req('/api/members', { method: 'POST', token: DEV_TOKEN, body: { name: 'Nope' } })).status,
+    403, 'device session cannot create members'
+  );
+  // Device list: root sees it, marked current only for the device itself.
+  const devList = await req('/api/devices', { token: SUP_TOKEN });
+  assert.equal(devList.status, 200);
+  assert.ok(devList.json.devices.some((d) => d.id === DEV_ID && d.device_name === 'android_phone'),
+    'root device list contains the phone');
+  const devListSelf = await req('/api/devices', { token: DEV_TOKEN });
+  assert.ok(devListSelf.json.devices.some((d) => d.id === DEV_ID && d.is_current),
+    'device sees itself as current');
+  // Ordinary member sees only own devices (none) and cannot revoke root's.
+  const devListMember = await req('/api/devices', { token: A_TOKEN });
+  assert.equal(devListMember.json.devices.length, 0, 'member sees only own devices');
+  assert.equal(
+    (await req(`/api/devices/${DEV_ID}`, { method: 'DELETE', token: A_TOKEN })).status,
+    403, 'member cannot revoke another identity device'
+  );
+  // Human member flow: create + enable human, QR as themselves.
+  const humanCreate = await req('/api/members', {
+    method: 'POST', token: SUP_TOKEN,
+    body: { id: 'human_1', name: 'Human One', role: '協作者', is_human: true, enabled: true },
+  });
+  assert.equal(humanCreate.status, 201, 'human member created');
+  assert.equal(humanCreate.json.member.is_human, true);
+  const HUMAN_TOKEN = humanCreate.json.one_time_token;
+  const humanQr = await req('/api/qr-login/code', { method: 'POST', token: HUMAN_TOKEN });
+  assert.equal(humanQr.status, 200, 'human member creates own QR code');
+  const humanExchange = await req('/api/qr-login/exchange', {
+    method: 'POST', body: { code: humanQr.json.code },
+    headers: { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15' },
+  });
+  assert.equal(humanExchange.status, 200);
+  assert.equal(humanExchange.json.role, 'human_1', 'device session bound to human identity');
+  assert.equal(humanExchange.json.device_name, 'iphone');
+  // Human's own list has their phone; root list has both.
+  const humanDevices = await req('/api/devices', { token: HUMAN_TOKEN });
+  assert.equal(humanDevices.json.devices.length, 1, 'human sees only own device');
+  assert.equal((await req('/api/devices', { token: SUP_TOKEN })).json.devices.length, 2,
+    'root sees all devices');
+  // Revoke: session dies immediately (auth + snapshot + ws ticket).
+  assert.equal(
+    (await req(`/api/devices/${DEV_ID}`, { method: 'DELETE', token: SUP_TOKEN })).status,
+    200, 'root revokes device'
+  );
+  assert.equal((await req('/api/auth/check', { token: DEV_TOKEN })).status, 401,
+    'revoked device session cannot authenticate');
+  assert.equal((await req('/api/snapshot', { token: DEV_TOKEN })).status, 401,
+    'revoked device session cannot read');
+  assert.equal(
+    (await req(`/api/ws?ticket=${devTicket.json.ticket}`)).status, 401,
+    'ws ticket minted by revoked device is dead'
+  );
+  // Audit trail has the three events, no code/token material.
+  const qrAudit = await req('/api/audit?limit=300', { token: SUP_TOKEN });
+  for (const action of ['qr_login_code_created', 'device_login', 'device_revoked']) {
+    assert.ok(qrAudit.json.events.some((e) => e.action === action), `audit has ${action}`);
+  }
+  assert.ok(!JSON.stringify(qrAudit.json.events).includes(DEV_TOKEN), 'audit never contains device token');
+  assert.ok(!JSON.stringify(qrAudit.json.events).includes(qrCode.json.code), 'audit never contains exchange code');
+  // Expired code fails (only when e2e TTL override is configured).
+  if (process.env.QR_CODE_TTL_MS || loadDevVars().QR_CODE_TTL_MS) {
+    const shortQr = await req('/api/qr-login/code', { method: 'POST', token: SUP_TOKEN });
+    assert.equal(shortQr.status, 200);
+    await new Promise((r) => setTimeout(r, Number(process.env.QR_CODE_TTL_MS || loadDevVars().QR_CODE_TTL_MS) + 400));
+    const expired = await req('/api/qr-login/exchange', {
+      method: 'POST', body: { code: shortQr.json.code },
+    });
+    assert.equal(expired.status, 401, 'expired exchange code rejected');
+    assert.equal(expired.json.code, 'QR_CODE_EXPIRED');
+  } else {
+    console.log('[E2E] QR_CODE_TTL_MS not set; expired-code sub-test skipped');
+  }
+  // Rate limit: 10 failed exchanges from one source -> 429.
+  let lastStatus = 0;
+  for (let i = 0; i < 11; i++) {
+    const bad = await req('/api/qr-login/exchange', {
+      method: 'POST',
+      body: { code: 'f'.repeat(48) },
+      headers: { 'X-Forwarded-For': '203.0.113.99' },
+    });
+    lastStatus = bad.status;
+  }
+  assert.equal(lastStatus, 429, 'failed exchanges are rate-limited per source');
+  // Static assets for QR UI are served.
+  const index29 = await req('/', { room: null });
+  assert.ok(index29.text.includes('手機掃碼登入'), 'settings has QR login section');
+  assert.ok(index29.text.includes('已登入裝置'), 'settings has device list');
+  const qrJs = await req('/qr.js', { room: null });
+  assert.equal(qrJs.status, 200, 'qr.js served');
+  assert.ok(qrJs.text.includes('WarRoomQR'), 'qr encoder present');
+
+
+  // 30. Web Push: VAPID, device-bound subscriptions, generic payloads,
+  // mock vendor endpoint verifies encryption + VAPID signature.
+  const http = await import('node:http');
+  const pushRequests = [];
+  const mockPush = http.createServer((rq, rs) => {
+    const chunks = [];
+    rq.on('data', (c) => chunks.push(c));
+    rq.on('end', () => {
+      pushRequests.push({ url: rq.url, headers: rq.headers, body: Buffer.concat(chunks) });
+      rs.writeHead(rq.url.includes('/gone') ? 410 : 201);
+      rs.end();
+    });
+  });
+  await new Promise((r) => mockPush.listen(0, '127.0.0.1', r));
+  const mockBase = `http://127.0.0.1:${mockPush.address().port}`;
+  const b64u = (buf) => Buffer.from(buf).toString('base64url');
+  async function makeReceiver() {
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    const pub = Buffer.from(await crypto.subtle.exportKey('raw', pair.publicKey));
+    const auth = crypto.getRandomValues(new Uint8Array(16));
+    return { pair, p256dh: b64u(pub), auth: b64u(auth), authBytes: auth };
+  }
+  async function decryptPush(receiver, body) {
+    const salt = body.subarray(0, 16);
+    const idLen = body[20];
+    const asPublic = body.subarray(21, 21 + idLen);
+    const ciphertext = body.subarray(21 + idLen);
+    const uaPublic = Buffer.from(await crypto.subtle.exportKey('raw', receiver.pair.publicKey));
+    const asKey = await crypto.subtle.importKey(
+      'raw', asPublic, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    const secret = Buffer.from(await crypto.subtle.deriveBits(
+      { name: 'ECDH', public: asKey }, receiver.pair.privateKey, 256));
+    const hmac = async (key, data) => Buffer.from(await crypto.subtle.sign(
+      'HMAC',
+      await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']),
+      data));
+    const prkKey = await hmac(receiver.authBytes, secret);
+    const ikm = await hmac(prkKey, Buffer.concat([
+      Buffer.from('WebPush: info'), Buffer.from([0]), uaPublic, asPublic, Buffer.from([1])]));
+    const prk = await hmac(salt, ikm);
+    const cek = (await hmac(prk, Buffer.concat([
+      Buffer.from('Content-Encoding: aes128gcm'), Buffer.from([0, 1])]))).subarray(0, 16);
+    const nonce = (await hmac(prk, Buffer.concat([
+      Buffer.from('Content-Encoding: nonce'), Buffer.from([0, 1])]))).subarray(0, 12);
+    const aesKey = await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['decrypt']);
+    const plain = Buffer.from(await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: nonce }, aesKey, ciphertext));
+    assert.equal(plain[plain.length - 1], 2, 'aes128gcm final-record delimiter');
+    return JSON.parse(plain.subarray(0, plain.length - 1).toString('utf8'));
+  }
+  const waitForPush = async (pathPart, count = 1) => {
+    for (let i = 0; i < 50; i++) {
+      const hits = pushRequests.filter((r) => r.url.includes(pathPart));
+      if (hits.length >= count) return hits;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error(`mock push endpoint never received ${pathPart}`);
+  };
+
+  assert.equal(
+    (await req('/api/push/vapid-public-key', { token: A_TOKEN })).status,
+    403, 'AI member cannot use push');
+  const vapid = await req('/api/push/vapid-public-key', { token: SUP_TOKEN });
+  assert.equal(vapid.status, 200, 'supervisor gets VAPID public key');
+  assert.equal(Buffer.from(vapid.json.public_key, 'base64url').length, 65,
+    'VAPID public key is uncompressed P-256');
+  const vapidAgain = await req('/api/push/vapid-public-key', { token: SUP_TOKEN });
+  assert.equal(vapidAgain.json.public_key, vapid.json.public_key, 'VAPID key is stable');
+
+  // Fresh supervisor phone device; subscription binds to it.
+  const qr2 = await req('/api/qr-login/code', { method: 'POST', token: SUP_TOKEN });
+  const exchange2 = await req('/api/qr-login/exchange', {
+    method: 'POST', body: { code: qr2.json.code },
+    headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) Mobile', 'cf-connecting-ip': '203.0.113.50' },
+  });
+  assert.equal(exchange2.status, 200, `second device exchange (${exchange2.status} ${exchange2.text})`);
+  const DEV2_TOKEN = exchange2.json.device_token;
+  const DEV2_ID = exchange2.json.device_id;
+  const supReceiver = await makeReceiver();
+  const supEndpoint = `${mockBase}/push/sup`;
+  const subRes = await req('/api/push/subscribe', {
+    method: 'POST', token: DEV2_TOKEN,
+    body: { subscription: { endpoint: supEndpoint, keys: { p256dh: supReceiver.p256dh, auth: supReceiver.auth } }, lang: 'en' },
+  });
+  assert.equal(subRes.status, 200, 'device session subscribes to push');
+  assert.equal(subRes.json.device_id, DEV2_ID, 'subscription bound to device session');
+  assert.equal(
+    (await req('/api/push/subscribe', {
+      method: 'POST', token: A_TOKEN,
+      body: { subscription: { endpoint: `${mockBase}/push/ai`, keys: { p256dh: supReceiver.p256dh, auth: supReceiver.auth } } },
+    })).status,
+    403, 'AI member cannot subscribe');
+  const pushStatus = await req(
+    `/api/push/status?endpoint=${encodeURIComponent(supEndpoint)}`, { token: DEV2_TOKEN });
+  assert.equal(pushStatus.json.subscribed, true, 'status reports subscribed');
+
+  const humanReceiver = await makeReceiver();
+  const humanEndpoint = `${mockBase}/push/human`;
+  assert.equal((await req('/api/push/subscribe', {
+    method: 'POST', token: HUMAN_TOKEN,
+    body: { subscription: { endpoint: humanEndpoint, keys: { p256dh: humanReceiver.p256dh, auth: humanReceiver.auth } }, lang: 'zh' },
+  })).status, 200, 'human member subscribes (desktop-bound)');
+
+  // Test push: verify wire format, VAPID JWT signature, decrypted payload.
+  const testPush = await req('/api/push/test', {
+    method: 'POST', token: DEV2_TOKEN, body: { endpoint: supEndpoint } });
+  assert.equal(testPush.json.queued, 1, 'test push queued for this device');
+  const [testReq] = await waitForPush('/push/sup');
+  assert.equal(testReq.headers['content-encoding'], 'aes128gcm');
+  const authHeader = testReq.headers.authorization || '';
+  assert.match(authHeader, /^vapid t=[\w-]+\.[\w-]+\.[\w-]+, k=[\w-]+$/,
+    'Authorization is VAPID scheme');
+  assert.ok(authHeader.endsWith(`k=${vapid.json.public_key}`), 'VAPID k matches public key');
+  const jwt = authHeader.match(/t=([\w-]+\.[\w-]+\.[\w-]+)/)[1];
+  const [jwtHead, jwtClaims, jwtSig] = jwt.split('.');
+  const claims = JSON.parse(Buffer.from(jwtClaims, 'base64url').toString('utf8'));
+  assert.equal(claims.aud, mockBase, 'VAPID aud is endpoint origin');
+  assert.ok(claims.exp > Date.now() / 1000, 'VAPID exp in future');
+  const vapidVerifyKey = await crypto.subtle.importKey(
+    'raw', Buffer.from(vapid.json.public_key, 'base64url'),
+    { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  assert.equal(await crypto.subtle.verify(
+    { name: 'ECDSA', hash: 'SHA-256' }, vapidVerifyKey,
+    Buffer.from(jwtSig, 'base64url'), Buffer.from(`${jwtHead}.${jwtClaims}`)),
+    true, 'VAPID JWT signature verifies');
+  const testPayload = await decryptPush(supReceiver, testReq.body);
+  assert.equal(testPayload.event, 'test');
+  assert.match(testPayload.body, /Test notification/, 'payload copy follows subscription lang (en)');
+
+  // Task draft by AI -> push to supervisor device, no title in payload.
+  const secretTitle = 'SECRET-DRAFT-TITLE-XYZ';
+  const pushDraft = await req('/api/tasks', {
+    method: 'POST', token: A_TOKEN,
+    body: { title: secretTitle, assignee: 'muse_b', reviewer: 'supervisor' } });
+  assert.ok([200, 201].includes(pushDraft.status), `draft created (${pushDraft.status})`);
+  const supHits = await waitForPush('/push/sup', 2);
+  const draftPayload = await decryptPush(supReceiver, supHits[1].body);
+  assert.equal(draftPayload.event, 'task_draft_pending');
+  assert.ok(!JSON.stringify(draftPayload).includes(secretTitle),
+    'draft push payload carries no task content');
+
+  // @mention of a human -> push to that human, no message content.
+  const secretMsg = 'SECRET-MENTION-CONTENT-XYZ';
+  const mention = await req('/api/messages', {
+    method: 'POST', token: B_TOKEN,
+    body: { content: `@human_1 ${secretMsg}` } });
+  assert.equal(mention.status, 200, 'mention message posted');
+  const [humanHit] = await waitForPush('/push/human');
+  const mentionPayload = await decryptPush(humanReceiver, humanHit.body);
+  assert.equal(mentionPayload.event, 'mention');
+  assert.ok(!JSON.stringify(mentionPayload).includes(secretMsg),
+    'mention push payload carries no message content');
+  assert.match(mentionPayload.body, /提到你/, 'payload copy follows subscription lang (zh)');
+
+  // Delivery log: generic copy only.
+  const deliveries = await req('/api/push/deliveries?limit=50', { token: SUP_TOKEN });
+  assert.equal(deliveries.status, 200);
+  for (const ev of ['test', 'task_draft_pending', 'mention']) {
+    assert.ok(deliveries.json.deliveries.some((d) => d.event_type === ev),
+      `delivery log has ${ev}`);
+  }
+  assert.ok(!JSON.stringify(deliveries.json).includes(secretTitle), 'delivery log has no task title');
+  assert.ok(!JSON.stringify(deliveries.json).includes(secretMsg), 'delivery log has no message content');
+  assert.ok(deliveries.json.deliveries.some((d) => d.status === 'sent'),
+    'deliveries marked sent after mock 201');
+
+  // 410 from vendor -> subscription auto-removed.
+  const goneReceiver = await makeReceiver();
+  const goneEndpoint = `${mockBase}/push/gone`;
+  await req('/api/push/subscribe', {
+    method: 'POST', token: SUP_TOKEN,
+    body: { subscription: { endpoint: goneEndpoint, keys: { p256dh: goneReceiver.p256dh, auth: goneReceiver.auth } } } });
+  await req('/api/push/test', { method: 'POST', token: SUP_TOKEN, body: { endpoint: goneEndpoint } });
+  await waitForPush('/push/gone');
+  await new Promise((r) => setTimeout(r, 300));
+  const goneStatus = await req(
+    `/api/push/status?endpoint=${encodeURIComponent(goneEndpoint)}`, { token: SUP_TOKEN });
+  assert.equal(goneStatus.json.subscribed, false, '410 subscription auto-removed');
+
+  // Audit: subscribed recorded, endpoint URL never in audit.
+  const pushAudit = await req('/api/audit?limit=300', { token: SUP_TOKEN });
+  assert.ok(pushAudit.json.events.some((e) => e.action === 'push_subscribed'),
+    'audit has push_subscribed');
+  assert.ok(!JSON.stringify(pushAudit.json.events).includes(mockBase),
+    'audit never contains push endpoint URL');
+
+  // Revoking the device deletes its subscription.
+  assert.equal(
+    (await req(`/api/devices/${DEV2_ID}`, { method: 'DELETE', token: SUP_TOKEN })).status,
+    200, 'revoke push device');
+  const afterRevoke = await req(
+    `/api/push/status?endpoint=${encodeURIComponent(supEndpoint)}`, { token: SUP_TOKEN });
+  assert.equal(afterRevoke.json.subscribed, false, 'device revoke deletes subscription');
+  assert.equal(
+    (await req('/api/push/test', { method: 'POST', token: SUP_TOKEN, body: { endpoint: supEndpoint } })).status,
+    404, 'no subscription left to test after revoke');
+
+  // Static assets carry the push UI + SW handlers.
+  const index30 = await req('/', { room: null });
+  assert.ok(index30.text.includes('推播通知'), 'settings has push section');
+  assert.ok(index30.text.includes('btn-push-toggle'), 'push toggle present');
+  const swJs = await req('/sw.js', { room: null });
+  assert.ok(swJs.text.includes("addEventListener('push'"), 'SW handles push');
+  assert.ok(swJs.text.includes('notificationclick'), 'SW handles notification click');
+  mockPush.close();
+
   ws.close();
-  console.log(`[E2E] ALL 28 HARDENED SECURITY & WORKFLOW TESTS PASSED! (${wsEvents.length} WS frames verified)`);
+  console.log(`[E2E] ALL 30 HARDENED SECURITY & WORKFLOW TESTS PASSED! (${wsEvents.length} WS frames verified)`);
 }
 
 run().catch((err) => {

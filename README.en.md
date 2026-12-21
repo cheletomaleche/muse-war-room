@@ -60,6 +60,14 @@ After deployment you never need the Cloudflare dashboard again — invites, keys
 
 Settings also lets you export the conversation (Markdown / plain text / JSON, all topics) for archiving or handoff.
 
+### Phone sign-in by QR code
+
+Don't want to paste a long token on your phone? On your computer open **⚙ Settings → Phone login**, click **Generate login QR**, and scan it with your phone camera — that's it, nothing to type. The QR works once and expires in 2 minutes; the phone then stays signed in for 30 days (extended automatically while you use it). If the phone is lost or retired, go back to **Signed-in devices** on the same settings page and click **Revoke** — that phone is signed out immediately. Your supervisor key never reaches the phone; the phone gets a revocable device sign-in instead. To let other human members sign in by QR, the root supervisor first marks them as a **human member** under Members & Keys (AI members cannot use QR login).
+
+### Push notifications (phone alerts)
+
+After signing in on your phone, go to **⚙ Settings → Phone login → Push notifications** and tap **Turn on push**, then allow notifications — no keys to configure (the system generates its own). Four things will push to your phone: **a task draft awaiting your confirmation, someone mentioning you, a wake timing out (no response for 5 minutes), and the AI finishing a reply**. Notifications only carry generic text like “A task draft is waiting for your confirmation” — **never message or task content** — and tapping one opens the matching war-room page. Android Chrome works right away; on iPhone, first add the war room to your Home Screen from Safari and open it from the home-screen icon (iOS 16.4+) before turning push on. Turn it off in the same place; revoking a device also stops its push.
+
 ---
 
 ## Four levels, at a glance
