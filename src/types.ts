@@ -187,12 +187,39 @@ export interface SecurityStatus {
   }>;
 }
 
+export type WakeStatus =
+  | 'pending'
+  | 'hook_awake'
+  | 'read'
+  | 'replied'
+  | 'blocked_by_turn'
+  | 'expired';
+
+export interface WakeRequest {
+  id: number;
+  topic_id: string;
+  topic_title: string;
+  target: AgentId;
+  requested_by: SenderId;
+  requested_at: number;
+  status: WakeStatus;
+  hook_awake_at: number | null;
+  read_at: number | null;
+  replied_at: number | null;
+  reply_message_id: number | null;
+  expired_at: number | null;
+  late_reply: boolean;
+  note: string | null;
+  updated_at: number;
+}
+
 export interface RoomSnapshot {
   me: ViewerIdentity;
   topic_id: string;
   room: RoomState;
   messages: ChatMessage[];
   tasks: TaskItem[];
+  wake_requests: WakeRequest[];
   server_time: number;
 }
 
@@ -208,6 +235,8 @@ export interface PollResponse {
   wake_key: string | null;
   suggested_poll_ms: number;
   unread_messages: ChatMessage[];
+  pending_topics?: Array<{ topic_id: string; wake_reason: string | null; wake_key: string | null }>;
+  pending_wakes: WakeRequest[];
   recent_context?: ChatMessage[];
   my_tasks: TaskItem[];
   all_tasks?: TaskItem[];
@@ -227,6 +256,8 @@ export interface Env {
   ALLOWED_ROOMS?: string;
   // Set ONLY in local .dev.vars to permit dynamic e2e-* test rooms
   ALLOW_E2E_ROOMS?: string;
+  // Local e2e only: shorten wake expiry (ms); production default is 5 minutes
+  WAKE_EXPIRY_MS?: string;
   DEFAULT_ROOM_ID?: string;
   DEFAULT_MUSE_A_NAME?: string;
   DEFAULT_MUSE_A_ROLE?: string;

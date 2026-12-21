@@ -420,8 +420,160 @@ async function run() {
     'Renaming a member must backfill messages.sender_name'
   );
 
+  // 19. Regression (2026-12-21): supervisor message in a NEW topic must wake
+  // agents, bare poll must choose that topic (not a stale one), and after
+  // replying, bare poll must not re-wake on the same message.
+  const wakeTopic = await req('/api/topics', {
+    method: 'POST',
+    token: SUP_TOKEN,
+    body: { title: '喚醒回歸議題' },
+  });
+  assert.equal(wakeTopic.status, 201);
+  const wakeTopicId = wakeTopic.json.topic_id;
+  const wakeMsg = await req('/api/messages', {
+    method: 'POST',
+    token: SUP_TOKEN,
+    body: { content: '@all 新議題指令：請回覆確認', topic_id: wakeTopicId },
+  });
+  assert.equal(wakeMsg.status, 200);
+  const wakePoll = await req('/api/poll?since=0', { token: B_TOKEN });
+  assert.equal(wakePoll.json.should_wake, true, 'Supervisor message in new topic must wake');
+  assert.equal(wakePoll.json.topic_id, wakeTopicId, 'Poll must choose the topic with the newest supervisor message');
+  assert.equal(wakePoll.json.wake_key, `sup_msg:${wakeTopicId}:${wakeMsg.json.message.id}`);
+  assert.ok(
+    wakePoll.json.pending_topics.some((t) => t.topic_id === wakeTopicId),
+    'pending_topics must list the waking topic'
+  );
+  const wakeReply = await req('/api/messages', {
+    method: 'POST',
+    token: B_TOKEN,
+    body: { content: '收到，新議題已確認', topic_id: wakeTopicId },
+  });
+  assert.equal(wakeReply.status, 200);
+  assert.equal(wakeReply.json.message.topic_id, wakeTopicId, 'Reply must land in the same topic');
+  const afterReplyPoll = await req('/api/poll?since=0', { token: B_TOKEN });
+  assert.notEqual(
+    afterReplyPoll.json.wake_key,
+    `sup_msg:${wakeTopicId}:${wakeMsg.json.message.id}`,
+    'Bare poll must not re-wake on an already-answered supervisor message'
+  );
+
+  // 20. Wake button + ack (T-001): explicit supervisor wake request wakes
+  // regardless of turn, is idempotent, acks hook_awake -> read -> replied
+  // (auto-acked on reply), and supports blocked_by_turn.
+  assert.equal(
+    (await req('/api/wake', { method: 'POST', token: A_TOKEN, body: { topic_id: wakeTopicId, target: 'muse_b' } })).status,
+    403,
+    'Only supervisor can press the wake button'
+  );
+  const wake1 = await req('/api/wake', {
+    method: 'POST',
+    token: SUP_TOKEN,
+    body: { topic_id: wakeTopicId, target: 'muse_b' },
+  });
+  assert.equal(wake1.status, 201);
+  const wakeId = wake1.json.wake_requests[0].id;
+  assert.equal(wake1.json.wake_requests[0].status, 'pending');
+  const wakeDup = await req('/api/wake', {
+    method: 'POST',
+    token: SUP_TOKEN,
+    body: { topic_id: wakeTopicId, target: 'muse_b' },
+  });
+  assert.equal(wakeDup.json.wake_requests[0].id, wakeId, 'Repeated wake presses must be idempotent');
+  assert.equal(wakeDup.json.reused, true);
+
+  const wakePoll2 = await req('/api/poll?since=0', { token: B_TOKEN });
+  assert.equal(wakePoll2.json.should_wake, true, 'Pending wake request must wake');
+  assert.equal(wakePoll2.json.wake_reason, 'supervisor_wake_request');
+  assert.equal(wakePoll2.json.wake_key, `wake:${wakeId}`);
+  assert.equal(wakePoll2.json.topic_id, wakeTopicId);
+  assert.ok(wakePoll2.json.pending_wakes.some((w) => w.id === wakeId));
+
+  assert.equal(
+    (await req(`/api/wake/${wakeId}/ack`, { method: 'POST', token: A_TOKEN, body: { stage: 'hook_awake' } })).status,
+    403,
+    'Only the woken participant can ack'
+  );
+  const ackHook = await req(`/api/wake/${wakeId}/ack`, {
+    method: 'POST',
+    token: B_TOKEN,
+    body: { stage: 'hook_awake' },
+  });
+  assert.equal(ackHook.json.wake_request.status, 'hook_awake');
+  assert.ok(ackHook.json.wake_request.hook_awake_at > 0);
+  const ackRead = await req(`/api/wake/${wakeId}/ack`, {
+    method: 'POST',
+    token: B_TOKEN,
+    body: { stage: 'read' },
+  });
+  assert.equal(ackRead.json.wake_request.status, 'read');
+  assert.ok(ackRead.json.wake_request.read_at >= ackRead.json.wake_request.hook_awake_at);
+  const pollAfterRead = await req(`/api/poll?since=0&topic=${wakeTopicId}`, { token: B_TOKEN });
+  assert.notEqual(pollAfterRead.json.wake_key, `wake:${wakeId}`, 'Read wake must not re-wake');
+
+  const wakeReply2 = await req('/api/messages', {
+    method: 'POST',
+    token: B_TOKEN,
+    body: { content: '被喚醒按鈕叫醒，已回覆', topic_id: wakeTopicId },
+  });
+  assert.equal(wakeReply2.status, 200);
+  const snapAfterWake = await req(`/api/snapshot?topic=${wakeTopicId}`, { token: SUP_TOKEN });
+  const doneWake = snapAfterWake.json.wake_requests.find((w) => w.id === wakeId);
+  assert.equal(doneWake.status, 'replied', 'Replying in the topic must auto-ack replied');
+  assert.equal(doneWake.reply_message_id, wakeReply2.json.message.id);
+  assert.ok(doneWake.replied_at >= doneWake.read_at);
+
+  // Wake-all expands to one request per enabled participant; blocked ack.
+  const wakeAll = await req('/api/wake', {
+    method: 'POST',
+    token: SUP_TOKEN,
+    body: { topic_id: wakeTopicId, target: 'all' },
+  });
+  assert.ok(wakeAll.json.wake_requests.length >= 2, 'Wake-all must create one request per participant');
+  const wakeForA = wakeAll.json.wake_requests.find((w) => w.target === 'muse_a');
+  const ackBlocked = await req(`/api/wake/${wakeForA.id}/ack`, {
+    method: 'POST',
+    token: A_TOKEN,
+    body: { stage: 'blocked_by_turn', note: 'next_speaker is muse_b' },
+  });
+  assert.equal(ackBlocked.json.wake_request.status, 'blocked_by_turn');
+  assert.equal(ackBlocked.json.wake_request.note, 'next_speaker is muse_b');
+  assert.equal(ackBlocked.json.wake_request.expired_at, null);
+  assert.equal(ackBlocked.json.wake_request.late_reply, false);
+
+  // Expired wake keeps its trace: a late reply becomes replied + late_reply,
+  // expired_at is never washed away. Needs WAKE_EXPIRY_MS set on the dev
+  // server (local e2e only); skipped with a note otherwise.
+  const expiryMs = Number(process.env.WAKE_EXPIRY_MS);
+  if (Number.isFinite(expiryMs) && expiryMs >= 1000) {
+    const wakeLate = await req('/api/wake', {
+      method: 'POST',
+      token: SUP_TOKEN,
+      body: { topic_id: wakeTopicId, target: 'muse_b' },
+    });
+    const lateId = wakeLate.json.wake_requests[0].id;
+    await new Promise((r) => setTimeout(r, expiryMs + 400));
+    const snapExpired = await req(`/api/snapshot?topic=${wakeTopicId}`, { token: SUP_TOKEN });
+    const expiredWake = snapExpired.json.wake_requests.find((w) => w.id === lateId);
+    assert.equal(expiredWake.status, 'expired', 'Unanswered wake must expire');
+    assert.ok(expiredWake.expired_at > expiredWake.requested_at);
+    const lateReply = await req('/api/messages', {
+      method: 'POST',
+      token: B_TOKEN,
+      body: { content: '逾時後補回覆', topic_id: wakeTopicId },
+    });
+    assert.equal(lateReply.status, 200);
+    const snapLate = await req(`/api/snapshot?topic=${wakeTopicId}`, { token: SUP_TOKEN });
+    const lateWake = snapLate.json.wake_requests.find((w) => w.id === lateId);
+    assert.equal(lateWake.status, 'replied');
+    assert.equal(lateWake.late_reply, true, 'Reply after expiry must be marked late');
+    assert.equal(lateWake.expired_at, expiredWake.expired_at, 'expired_at trace must survive late reply');
+  } else {
+    console.log('[E2E] WAKE_EXPIRY_MS not set; expired/late-reply sub-test skipped');
+  }
+
   ws.close();
-  console.log(`[E2E] ALL 18 HARDENED SECURITY & WORKFLOW TESTS PASSED! (${wsEvents.length} WS frames verified)`);
+  console.log(`[E2E] ALL 20 HARDENED SECURITY & WORKFLOW TESTS PASSED! (${wsEvents.length} WS frames verified)`);
 }
 
 run().catch((err) => {

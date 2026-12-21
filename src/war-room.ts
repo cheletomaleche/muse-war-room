@@ -39,6 +39,8 @@ import type {
   TaskStatus,
   TopicSummary,
   UiTheme,
+  WakeRequest,
+  WakeStatus,
   ViewerIdentity,
 } from './types';
 
@@ -48,6 +50,8 @@ const AGENT_MSG_RATE_WINDOW_MS = 60_000;
 const AGENT_MSG_RATE_LIMIT = 12;
 const DEFAULT_TOPIC_ID = 'topic-main';
 const DEFAULT_ROOM_TITLE = 'Muse Amigos';
+const WAKE_EXPIRY_MS = 5 * 60_000;
+const WAKE_REWAKE_HOOK_MS = 150_000;
 
 const VALID_ROOM_MODES: RoomMode[] = [
   'discuss_and_dispatch',
@@ -166,6 +170,22 @@ interface TaskRow {
   deliverable: string;
   progress_note: string;
   created_at: number;
+  updated_at: number;
+}
+
+interface WakeRow {
+  id: number;
+  topic_id: string;
+  target: AgentId;
+  requested_by: SenderId;
+  requested_at: number;
+  status: WakeStatus;
+  hook_awake_at: number | null;
+  read_at: number | null;
+  replied_at: number | null;
+  reply_message_id: number | null;
+  expired_at: number | null;
+  note: string | null;
   updated_at: number;
 }
 
@@ -329,6 +349,22 @@ export class WarRoomDO extends DurableObject<Env> {
         created_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS wake_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        topic_id TEXT NOT NULL,
+        target TEXT NOT NULL,
+        requested_by TEXT NOT NULL DEFAULT 'supervisor',
+        requested_at INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        hook_awake_at INTEGER,
+        read_at INTEGER,
+        replied_at INTEGER,
+        reply_message_id INTEGER,
+        expired_at INTEGER,
+        note TEXT,
+        updated_at INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS ws_tickets (
         ticket TEXT PRIMARY KEY,
         role TEXT NOT NULL,
@@ -360,9 +396,12 @@ export class WarRoomDO extends DurableObject<Env> {
     this.safeAlter(`ALTER TABLE tasks ADD COLUMN scope_hash TEXT NOT NULL DEFAULT ''`);
     this.safeAlter(`ALTER TABLE tasks ADD COLUMN confirmed_scope_hash TEXT`);
     this.safeAlter(`ALTER TABLE tasks ADD COLUMN lease_expires_at INTEGER`);
+    this.safeAlter(`ALTER TABLE wake_requests ADD COLUMN expired_at INTEGER`);
 
     this.sql.exec(`CREATE INDEX IF NOT EXISTS idx_messages_topic ON messages(topic_id, id)`);
     this.sql.exec(`CREATE INDEX IF NOT EXISTS idx_tasks_topic ON tasks(topic_id, seq)`);
+    this.sql.exec(`CREATE INDEX IF NOT EXISTS idx_wake_topic_target ON wake_requests(topic_id, target, status, id)`);
+    this.sql.exec(`CREATE INDEX IF NOT EXISTS idx_wake_target_status ON wake_requests(target, status, requested_at)`);
 
     const now = Date.now();
     const today = utcDayKey(now);
@@ -853,6 +892,251 @@ export class WarRoomDO extends DurableObject<Env> {
     });
   }
 
+  private wakeExpiryMs(): number {
+    const raw = Number(this.env.WAKE_EXPIRY_MS);
+    return Number.isFinite(raw) && raw >= 1000 && raw <= WAKE_EXPIRY_MS ? raw : WAKE_EXPIRY_MS;
+  }
+
+  private expireWakeRequests(now = Date.now()): void {
+    this.sql.exec(
+      `UPDATE wake_requests SET status = 'expired', expired_at = COALESCE(expired_at, ?), updated_at = ?
+       WHERE status IN ('pending', 'hook_awake', 'read') AND requested_at <= ?`,
+      now,
+      now,
+      now - this.wakeExpiryMs()
+    );
+  }
+
+  private mapWake(row: WakeRow): WakeRequest {
+    return {
+      id: row.id,
+      topic_id: row.topic_id,
+      topic_title: this.getTopicRow(row.topic_id)?.title || row.topic_id,
+      target: row.target,
+      requested_by: row.requested_by,
+      requested_at: row.requested_at,
+      status: row.status,
+      hook_awake_at: row.hook_awake_at ?? null,
+      read_at: row.read_at ?? null,
+      replied_at: row.replied_at ?? null,
+      reply_message_id: row.reply_message_id ?? null,
+      expired_at: row.expired_at ?? null,
+      late_reply: Boolean(row.expired_at && row.replied_at),
+      note: row.note ?? null,
+      updated_at: row.updated_at,
+    };
+  }
+
+  private getWakeRequests(topicId: string, limit = 20): WakeRequest[] {
+    this.expireWakeRequests();
+    const rows = this.sql
+      .exec(
+        `SELECT * FROM (SELECT * FROM wake_requests WHERE topic_id = ? ORDER BY id DESC LIMIT ?)
+         ORDER BY id ASC`,
+        topicId,
+        limit
+      )
+      .toArray() as unknown as WakeRow[];
+    return rows.map((r) => this.mapWake(r));
+  }
+
+  private getPendingWakesForAgent(agent: AgentId): WakeRequest[] {
+    this.expireWakeRequests();
+    const rows = this.sql
+      .exec(
+        `SELECT * FROM wake_requests
+         WHERE target = ? AND status IN ('pending', 'hook_awake', 'read')
+         ORDER BY requested_at ASC, id ASC`,
+        agent
+      )
+      .toArray() as unknown as WakeRow[];
+    return rows.map((r) => this.mapWake(r));
+  }
+
+  private broadcastWakeRequests(topicId: string): void {
+    this.broadcast('wake_requests', {
+      topic_id: topicId,
+      wake_requests: this.getWakeRequests(topicId),
+    });
+  }
+
+  private async handleCreateWake(request: Request): Promise<Response> {
+    const body = (await request.json().catch(() => null)) as {
+      topic_id?: string;
+      target?: string;
+    } | null;
+    if (!body?.target) return errorResponse('Missing wake target');
+    const topic = body.topic_id ? this.getTopicRow(body.topic_id) : null;
+    if (!topic) return errorResponse('Topic not found', 404, 'NOT_FOUND');
+
+    const enabled = this.getEnabledAgentRows();
+    const targets =
+      body.target === 'all'
+        ? enabled.map((a) => a.id)
+        : enabled.some((a) => a.id === body.target)
+          ? [body.target]
+          : [];
+    if (targets.length === 0) {
+      return errorResponse('Wake target is not an enabled participant', 400, 'INVALID_TARGET');
+    }
+
+    this.expireWakeRequests();
+    const now = Date.now();
+    const created: WakeRequest[] = [];
+    let reused = false;
+    for (const target of targets) {
+      const existing = this.sql
+        .exec(
+          `SELECT * FROM wake_requests
+           WHERE topic_id = ? AND target = ? AND status IN ('pending', 'hook_awake', 'read')
+           ORDER BY id DESC LIMIT 1`,
+          topic.id,
+          target
+        )
+        .toArray() as unknown as WakeRow[];
+      if (existing.length > 0) {
+        reused = true;
+        created.push(this.mapWake(existing[0]));
+        continue;
+      }
+      this.sql.exec(
+        `INSERT INTO wake_requests (topic_id, target, requested_by, requested_at, status, updated_at)
+         VALUES (?, ?, 'supervisor', ?, 'pending', ?)`,
+        topic.id,
+        target,
+        now,
+        now
+      );
+      const row = this.sql
+        .exec(`SELECT * FROM wake_requests WHERE id = last_insert_rowid()`)
+        .toArray()[0] as unknown as WakeRow;
+      created.push(this.mapWake(row));
+      this.recordAudit('supervisor', 'wake_requested', null, {
+        wake_id: row.id,
+        topic_id: topic.id,
+        target,
+      });
+    }
+    this.broadcastWakeRequests(topic.id);
+    return jsonResponse(
+      { ok: true, wake_requests: created, reused, topic_id: topic.id },
+      reused && created.length === 1 ? 200 : 201
+    );
+  }
+
+  private async handleWakeAck(
+    wakeId: number,
+    request: Request,
+    agent: AgentId
+  ): Promise<Response> {
+    const body = (await request.json().catch(() => null)) as {
+      stage?: string;
+      reply_message_id?: number;
+      note?: string;
+    } | null;
+    const stage = body?.stage;
+    if (!stage || !['hook_awake', 'read', 'replied', 'blocked_by_turn'].includes(stage)) {
+      return errorResponse('Invalid wake ack stage', 400, 'INVALID_STAGE');
+    }
+    this.expireWakeRequests();
+    const rows = this.sql
+      .exec(`SELECT * FROM wake_requests WHERE id = ?`, wakeId)
+      .toArray() as unknown as WakeRow[];
+    if (rows.length === 0) return errorResponse('Wake request not found', 404, 'NOT_FOUND');
+    const row = rows[0];
+    if (row.target !== agent) {
+      return errorResponse('Wake request belongs to another participant', 403, 'FORBIDDEN');
+    }
+    if (row.status === 'replied') {
+      return jsonResponse({ ok: true, wake_request: this.mapWake(row) });
+    }
+
+    const now = Date.now();
+    let replyMessageId = row.reply_message_id ?? null;
+    if (stage === 'replied' && typeof body?.reply_message_id === 'number') {
+      const msg = this.getMessageById(Math.round(body.reply_message_id));
+      if (!msg || msg.sender !== agent || msg.topic_id !== row.topic_id) {
+        return errorResponse('Reply message does not belong to this wake topic/agent', 400, 'INVALID_REPLY');
+      }
+      replyMessageId = msg.id;
+    }
+
+    const hookAwakeAt = row.hook_awake_at ?? now;
+    const readAt =
+      stage === 'read' || stage === 'replied' ? row.read_at ?? now : row.read_at ?? null;
+    const repliedAt = stage === 'replied' ? row.replied_at ?? now : row.replied_at ?? null;
+    // Never regress: read stays read on a late hook_awake ack, etc.
+    const rank: Record<WakeStatus, number> = {
+      pending: 0,
+      expired: 0,
+      hook_awake: 1,
+      read: 2,
+      blocked_by_turn: 3,
+      replied: 4,
+    };
+    const nextStatus =
+      rank[stage as WakeStatus] >= rank[row.status] ? (stage as WakeStatus) : row.status;
+    const note =
+      typeof body?.note === 'string' && body.note.trim()
+        ? body.note.trim().slice(0, 300)
+        : stage === 'blocked_by_turn'
+          ? row.note ?? '已醒，但被回合擋住（未提供原因）'
+          : row.note ?? null;
+
+    this.sql.exec(
+      `UPDATE wake_requests
+       SET status = ?, hook_awake_at = ?, read_at = ?, replied_at = ?,
+           reply_message_id = ?, note = ?, updated_at = ?
+       WHERE id = ?`,
+      nextStatus,
+      hookAwakeAt,
+      readAt,
+      repliedAt,
+      replyMessageId,
+      note,
+      now,
+      wakeId
+    );
+    const updated = this.sql
+      .exec(`SELECT * FROM wake_requests WHERE id = ?`, wakeId)
+      .toArray()[0] as unknown as WakeRow;
+    this.broadcastWakeRequests(row.topic_id);
+    return jsonResponse({ ok: true, wake_request: this.mapWake(updated) });
+  }
+
+  private autoAckWakeReplied(agent: AgentId, topicId: string, replyMessageId: number | null): void {
+    this.expireWakeRequests();
+    const now = Date.now();
+    const active = this.sql
+      .exec(
+        `SELECT id FROM wake_requests
+         WHERE topic_id = ? AND target = ? AND status IN ('pending', 'hook_awake', 'read', 'expired')`,
+        topicId,
+        agent
+      )
+      .toArray() as Array<{ id: number }>;
+    if (active.length === 0) return;
+    this.sql.exec(
+      `UPDATE wake_requests
+       SET status = 'replied',
+           hook_awake_at = COALESCE(hook_awake_at, ?),
+           read_at = COALESCE(read_at, ?),
+           replied_at = COALESCE(replied_at, ?),
+           reply_message_id = COALESCE(reply_message_id, ?),
+           updated_at = ?
+       WHERE topic_id = ? AND target = ?
+         AND status IN ('pending', 'hook_awake', 'read', 'expired')`,
+      now,
+      now,
+      now,
+      replyMessageId,
+      now,
+      topicId,
+      agent
+    );
+    this.broadcastWakeRequests(topicId);
+  }
+
   private getSnapshot(role: AuthRole, limit = 120, requestedTopicId?: string): RoomSnapshot {
     const topic = this.resolveTopicRow(requestedTopicId);
     const room = this.buildRoomState(topic.id);
@@ -867,6 +1151,7 @@ export class WarRoomDO extends DurableObject<Env> {
       room,
       messages,
       tasks: this.getTasks(topic.id),
+      wake_requests: this.getWakeRequests(topic.id),
       server_time: Date.now(),
     };
   }
@@ -1248,29 +1533,68 @@ export class WarRoomDO extends DurableObject<Env> {
     wake_reason: string | null;
     wake_key: string | null;
     suggested_poll_ms: number;
+    wake_msg_id: number;
   } {
     const meta = this.getMetaRow();
     const agentRow = this.getAgentRows()[agent];
     if (!agentRow || agentRow.enabled !== 1) {
-      return { should_wake: false, wake_reason: null, wake_key: null, suggested_poll_ms: 30_000 };
+      return { should_wake: false, wake_reason: null, wake_key: null, suggested_poll_ms: 30_000, wake_msg_id: 0 };
     }
     const now = Date.now();
 
     if (topic.phase === 'PAUSED') {
-      return { should_wake: false, wake_reason: null, wake_key: null, suggested_poll_ms: 30_000 };
+      return { should_wake: false, wake_reason: null, wake_key: null, suggested_poll_ms: 30_000, wake_msg_id: 0 };
+    }
+
+    const relevantSupervisorMsgs = unreadMessages.filter(
+      (m) => m.sender === 'supervisor' && (m.target === agent || m.target === 'all')
+    );
+    if (relevantSupervisorMsgs.length > 0 && meta.mode !== 'dispatch_only') {
+      const latestId = relevantSupervisorMsgs[relevantSupervisorMsgs.length - 1].id;
+      return {
+        should_wake: true,
+        wake_reason: 'supervisor_command',
+        wake_key: `sup_msg:${topic.id}:${latestId}`,
+        suggested_poll_ms: 3_000,
+        wake_msg_id: latestId,
+      };
+    }
+
+    if (meta.mode !== 'dispatch_only') {
+      const peerMsgs = unreadMessages.filter(
+        (m) =>
+          m.sender !== 'supervisor' &&
+          m.sender !== 'system' &&
+          m.sender !== agent &&
+          (m.target === agent || m.target === 'all') &&
+          m.kind !== 'pass'
+      );
+      if (
+        peerMsgs.length > 0 &&
+        (topic.phase !== 'EXECUTING' || topic.exec_pings_used < meta.max_exec_pings)
+      ) {
+        const latestId = peerMsgs[peerMsgs.length - 1].id;
+        return {
+          should_wake: true,
+          wake_reason: 'peer_message',
+          wake_key: `peer_msg:${topic.id}:${latestId}`,
+          suggested_poll_ms: 3_000,
+          wake_msg_id: latestId,
+        };
+      }
     }
 
     if (topic.phase === 'AWAITING_CONFIRM') {
-      return { should_wake: false, wake_reason: null, wake_key: null, suggested_poll_ms: 15_000 };
+      return { should_wake: false, wake_reason: null, wake_key: null, suggested_poll_ms: 15_000, wake_msg_id: 0 };
     }
 
     if (topic.phase === 'IDLE') {
-      return { should_wake: false, wake_reason: null, wake_key: null, suggested_poll_ms: 30_000 };
+      return { should_wake: false, wake_reason: null, wake_key: null, suggested_poll_ms: 30_000, wake_msg_id: 0 };
     }
 
     if (topic.phase === 'DISCUSSING') {
       if (meta.mode === 'dispatch_only') {
-        return { should_wake: false, wake_reason: null, wake_key: null, suggested_poll_ms: 30_000 };
+        return { should_wake: false, wake_reason: null, wake_key: null, suggested_poll_ms: 30_000, wake_msg_id: 0 };
       }
       if (topic.next_speaker === agent && agentRow.handled_turn_seq < topic.turn_seq) {
         return {
@@ -1278,9 +1602,10 @@ export class WarRoomDO extends DurableObject<Env> {
           wake_reason: 'your_turn_to_discuss',
           wake_key: `discuss:${topic.id}:${topic.turn_seq}`,
           suggested_poll_ms: 2_000,
+          wake_msg_id: 0,
         };
       }
-      return { should_wake: false, wake_reason: null, wake_key: null, suggested_poll_ms: 2_500 };
+      return { should_wake: false, wake_reason: null, wake_key: null, suggested_poll_ms: 2_500, wake_msg_id: 0 };
     }
 
     // EXECUTING phase: only verified, scope_hash-intact tasks trigger execution
@@ -1297,6 +1622,7 @@ export class WarRoomDO extends DurableObject<Env> {
         wake_reason: 'assigned_tasks_pending',
         wake_key: `assigned:${topic.id}:${assignedTasks.map((t) => `${t.id}:${t.scope_hash.slice(0, 8)}`).join(',')}`,
         suggested_poll_ms: 3_000,
+        wake_msg_id: 0,
       };
     }
 
@@ -1309,44 +1635,12 @@ export class WarRoomDO extends DurableObject<Env> {
         wake_reason: 'peer_review_requested',
         wake_key: `review:${topic.id}:${reviewTasks.map((t) => `${t.id}:${t.updated_at}`).join(',')}`,
         suggested_poll_ms: 3_000,
+        wake_msg_id: 0,
       };
-    }
-
-    const relevantSupervisorMsgs = unreadMessages.filter(
-      (m) => m.sender === 'supervisor' && (m.target === agent || m.target === 'all')
-    );
-    if (relevantSupervisorMsgs.length > 0) {
-      const latestId = relevantSupervisorMsgs[relevantSupervisorMsgs.length - 1].id;
-      return {
-        should_wake: true,
-        wake_reason: 'supervisor_command',
-        wake_key: `sup_msg:${topic.id}:${latestId}`,
-        suggested_poll_ms: 3_000,
-      };
-    }
-
-    if (meta.mode !== 'dispatch_only') {
-      const peerDirectMsgs = unreadMessages.filter(
-        (m) =>
-          m.sender !== 'supervisor' &&
-          m.sender !== 'system' &&
-          m.sender !== agent &&
-          m.target === agent &&
-          m.kind !== 'pass'
-      );
-      if (peerDirectMsgs.length > 0 && topic.exec_pings_used < meta.max_exec_pings) {
-        const latestId = peerDirectMsgs[peerDirectMsgs.length - 1].id;
-        return {
-          should_wake: true,
-          wake_reason: 'peer_direct_mention',
-          wake_key: `peer_msg:${topic.id}:${latestId}`,
-          suggested_poll_ms: 3_000,
-        };
-      }
     }
 
     const quietExecMs = now - topic.updated_at > 60_000 ? 12_000 : 3_500;
-    return { should_wake: false, wake_reason: null, wake_key: null, suggested_poll_ms: quietExecMs };
+    return { should_wake: false, wake_reason: null, wake_key: null, suggested_poll_ms: quietExecMs, wake_msg_id: 0 };
   }
 
   private async handleCreateWsTicket(role: AuthRole): Promise<Response> {
@@ -1531,6 +1825,7 @@ export class WarRoomDO extends DurableObject<Env> {
         }
       }
 
+      this.autoAckWakeReplied(role, topicRow.id, null);
       return jsonResponse({ ok: true, passed: true, room: this.buildRoomState(topicRow.id) });
     }
 
@@ -1572,6 +1867,10 @@ export class WarRoomDO extends DurableObject<Env> {
         message,
         room: this.buildRoomState(topicRow.id),
       });
+    }
+
+    if (role !== 'supervisor') {
+      this.autoAckWakeReplied(role, topicRow.id, message.id);
     }
 
     const enabledIds = this.getEnabledAgentIds();
@@ -2839,26 +3138,86 @@ export class WarRoomDO extends DurableObject<Env> {
       cursorMsgId: since,
     });
 
+    // Bare poll (since=0) must not replay history: fall back to the agent's
+    // stored cursor so already-answered supervisor messages stay read.
+    // (2026-12-21: since=0 returned the latest 50, so a stale EXECUTING
+    // topic reported should_wake forever and masked newer topics.)
+    const agentRow = this.getAgentRows()[agent];
+    const effectiveSince = since > 0 ? since : agentRow?.cursor_msg_id ?? 0;
+
     const primaryTopic = this.resolveTopicRow(requestedTopic);
+    // Evaluate every topic (unless pinned) and pick the pending wake with
+    // the newest triggering message, instead of the first quiet-primary
+    // fallback that a stale topic could hijack.
+    const candidates = requestedTopic ? [primaryTopic] : this.getTopicRows();
     let chosenTopic = primaryTopic;
-    let unread = this.getMessages(50, since, primaryTopic.id);
+    let unread = this.getMessages(50, effectiveSince, primaryTopic.id);
     let tasks = this.getTasks(primaryTopic.id);
     let decision = this.evaluateWakeForTopic(agent, primaryTopic, unread, tasks);
+    const pendingTopics: Array<{ topic_id: string; wake_reason: string | null; wake_key: string | null }> = [];
 
-    // If caller didn't pin a specific topic and primary topic is quiet,
-    // check other non-deleted topics for pending confirmed tasks or peer reviews!
-    if (!requestedTopic && !decision.should_wake) {
-      for (const candidate of this.getTopicRows()) {
-        if (candidate.id === primaryTopic.id) continue;
-        const candTasks = this.getTasks(candidate.id);
-        const candUnread = this.getMessages(50, since, candidate.id);
-        const candDecision = this.evaluateWakeForTopic(agent, candidate, candUnread, candTasks);
-        if (candDecision.should_wake) {
-          chosenTopic = candidate;
-          unread = candUnread;
-          tasks = candTasks;
-          decision = candDecision;
-          break;
+    for (const candidate of candidates) {
+      const candTasks = candidate.id === primaryTopic.id ? tasks : this.getTasks(candidate.id);
+      const candUnread =
+        candidate.id === primaryTopic.id ? unread : this.getMessages(50, effectiveSince, candidate.id);
+      const candDecision =
+        candidate.id === primaryTopic.id
+          ? decision
+          : this.evaluateWakeForTopic(agent, candidate, candUnread, candTasks);
+      if (!candDecision.should_wake) continue;
+      pendingTopics.push({
+        topic_id: candidate.id,
+        wake_reason: candDecision.wake_reason,
+        wake_key: candDecision.wake_key,
+      });
+      const better =
+        !decision.should_wake ||
+        candDecision.wake_msg_id > decision.wake_msg_id ||
+        (candDecision.wake_msg_id === decision.wake_msg_id &&
+          candidate.id === primaryTopic.id &&
+          chosenTopic.id !== primaryTopic.id);
+      if (better) {
+        chosenTopic = candidate;
+        unread = candUnread;
+        tasks = candTasks;
+        decision = candDecision;
+      }
+    }
+
+    // Explicit supervisor wake-button requests are first-class wake events:
+    // they fire regardless of phase / next_speaker / @mentions. A request
+    // already acked as read is being handled, so it does not re-wake; a
+    // hook_awake with no read for 90s re-wakes (hook fired, agent died).
+    const pendingWakes = this.getPendingWakesForAgent(agent);
+    const nowMs = Date.now();
+    const eligibleWakes = pendingWakes.filter(
+      (w) =>
+        (!requestedTopic || w.topic_id === requestedTopic) &&
+        (w.status === 'pending' ||
+          (w.status === 'hook_awake' &&
+            w.hook_awake_at !== null &&
+            nowMs - w.hook_awake_at >= WAKE_REWAKE_HOOK_MS))
+    );
+    if (eligibleWakes.length > 0) {
+      const wake = eligibleWakes[eligibleWakes.length - 1];
+      const wakeTopic = this.getTopicRow(wake.topic_id);
+      if (wakeTopic) {
+        chosenTopic = wakeTopic;
+        unread = this.getMessages(50, effectiveSince, wakeTopic.id);
+        tasks = this.getTasks(wakeTopic.id);
+        decision = {
+          should_wake: true,
+          wake_reason: 'supervisor_wake_request',
+          wake_key: `wake:${wake.id}`,
+          suggested_poll_ms: 2_000,
+          wake_msg_id: 0,
+        };
+        if (!pendingTopics.some((t) => t.topic_id === wakeTopic.id)) {
+          pendingTopics.push({
+            topic_id: wakeTopic.id,
+            wake_reason: 'supervisor_wake_request',
+            wake_key: `wake:${wake.id}`,
+          });
         }
       }
     }
@@ -2878,6 +3237,8 @@ export class WarRoomDO extends DurableObject<Env> {
       wake_key: decision.wake_key,
       suggested_poll_ms: decision.suggested_poll_ms,
       unread_messages: meta.mode === 'dispatch_only' ? [] : unread,
+      pending_topics: pendingTopics,
+      pending_wakes: pendingWakes,
       my_tasks: myTasks,
     };
 
@@ -3047,6 +3408,18 @@ export class WarRoomDO extends DurableObject<Env> {
         );
       }
       return this.handlePoll(url, role);
+    }
+
+    if (path === '/api/wake' && method === 'POST') {
+      if (role !== 'supervisor') return errorResponse('Supervisor only', 403, 'FORBIDDEN');
+      return this.handleCreateWake(request);
+    }
+    const wakeAckMatch = path.match(/^\/api\/wake\/(\d+)\/ack$/);
+    if (wakeAckMatch && method === 'POST') {
+      if (role === 'supervisor') {
+        return errorResponse('Only the woken participant can ack', 403, 'FORBIDDEN');
+      }
+      return this.handleWakeAck(Number(wakeAckMatch[1]), request, role);
     }
 
     if (path === '/api/agent/state' && method === 'POST') {

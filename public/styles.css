@@ -2058,3 +2058,45 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==================== Wake buttons + ack status ==================== */
+.wake-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 4px;
+  flex-shrink: 0;
+  font-size: 12.5px;
+}
+.wake-bar.hidden { display: none; }
+.wake-bar-label {
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+.wake-btn {
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border, rgba(20, 22, 26, 0.14));
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.wake-btn:hover:not(:disabled) { background: var(--bg-surface-hover); }
+.wake-btn:disabled { opacity: 0.55; cursor: default; }
+.wake-statuses {
+  display: inline-flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  color: var(--ink-muted);
+}
+.wake-status.wake-pending,
+.wake-status.wake-hook_awake,
+.wake-status.wake-read { color: var(--warn); }
+.wake-status.wake-replied { color: var(--ok); }
+.wake-status.wake-blocked_by_turn,
+.wake-status.wake-expired { color: var(--danger); }

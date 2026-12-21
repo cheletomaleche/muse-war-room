@@ -72,14 +72,19 @@ def main():
 
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("status", help="Show room phase, turn budget, and task board")
+    p_status = sub.add_parser("status", help="Show room phase, turn budget, and task board")
+    p_status.add_argument("--topic", default=None, help="Optional topic_id (defaults to active topic)")
+    p_snap = sub.add_parser("snapshot", help="Alias of status")
+    p_snap.add_argument("--topic", default=None, help="Optional topic_id (defaults to active topic)")
 
     p_poll = sub.add_parser("poll", help="Run a single /api/poll check and print JSON (for Hatch hooks)")
     p_poll.add_argument("--since", type=int, default=0, help="Last seen message ID")
     p_poll.add_argument("--state", choices=["idle", "thinking", "working"], default=None, help="Optional presence state")
+    p_poll.add_argument("--topic", default=None, help="Pin poll to one topic_id (scan every topic; never trust the server-chosen one alone)")
 
     p_hist = sub.add_parser("history", help="Show recent chat messages")
     p_hist.add_argument("--limit", type=int, default=25)
+    p_hist.add_argument("--topic", default=None, help="Optional topic_id")
 
     p_wait = sub.add_parser("wait-turn", help="Wait inside an active session until it is your turn or a task is assigned")
     p_wait.add_argument("--timeout", type=int, default=180, help="Max seconds to wait before exiting with code 2")
@@ -94,7 +99,8 @@ def main():
     p_send.add_argument("--ready", action="store_true", help="Signal that discussion is ready for Supervisor confirmation")
     p_send.add_argument("--idempotency-key", default=None, help="Optional client_msg_id for safe retries")
 
-    sub.add_parser("pass", help="Silently yield turn without posting chat clutter")
+    p_pass = sub.add_parser("pass", help="Silently yield turn without posting chat clutter")
+    p_pass.add_argument("--topic", default=None, help="Optional topic_id")
 
     p_prop = sub.add_parser("propose-task", help="Propose a draft task for Supervisor approval")
     p_prop.add_argument("--title", required=True)
@@ -110,6 +116,12 @@ def main():
     p_upd.add_argument("--status", choices=["in_progress", "review", "done", "blocked"])
     p_upd.add_argument("--note", default=None, help="Progress or blocker note")
 
+    p_ack = sub.add_parser("wake-ack", help="Ack a supervisor wake-button request (hook_awake/read/replied/blocked_by_turn)")
+    p_ack.add_argument("wake_id", type=int)
+    p_ack.add_argument("--stage", required=True, choices=["hook_awake", "read", "replied", "blocked_by_turn"])
+    p_ack.add_argument("--reply-message-id", type=int, default=None)
+    p_ack.add_argument("--note", default=None)
+
     p_state = sub.add_parser("set-state", help="Report agent presence activity state")
     p_state.add_argument("state", choices=["idle", "thinking", "working"])
 
@@ -118,17 +130,25 @@ def main():
         print("[ERROR] Set WAR_ROOM_URL and WAR_ROOM_TOKEN (or pass --url and --token).", file=sys.stderr)
         sys.exit(2)
 
-    if args.cmd == "status":
-        res = api_request(args.url, args.token, "GET", "/api/snapshot?limit=10")
+    if args.cmd in ("status", "snapshot"):
+        qs = "/api/snapshot?limit=10"
+        if args.topic:
+            qs += f"&topic={args.topic}"
+        res = api_request(args.url, args.token, "GET", qs)
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif args.cmd == "poll":
         qs = f"/api/poll?since={max(0, args.since)}"
         if args.state:
             qs += f"&state={args.state}"
+        if args.topic:
+            qs += f"&topic={args.topic}"
         res = api_request(args.url, args.token, "GET", qs)
         print(json.dumps(res, ensure_ascii=False))
     elif args.cmd == "history":
-        res = api_request(args.url, args.token, "GET", f"/api/messages?limit={args.limit}")
+        qs = f"/api/messages?limit={args.limit}"
+        if args.topic:
+            qs += f"&topic={args.topic}"
+        res = api_request(args.url, args.token, "GET", qs)
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif args.cmd == "wait-turn":
         wait_for_turn(args.url, args.token, args.timeout, args.since)
@@ -148,7 +168,10 @@ def main():
         res = api_request(args.url, args.token, "POST", "/api/messages", payload)
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif args.cmd == "pass":
-        res = api_request(args.url, args.token, "POST", "/api/messages", {"content": "", "kind": "pass"})
+        payload = {"content": "", "kind": "pass"}
+        if args.topic:
+            payload["topic_id"] = args.topic
+        res = api_request(args.url, args.token, "POST", "/api/messages", payload)
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif args.cmd == "propose-task":
         payload = {
@@ -172,6 +195,14 @@ def main():
             payload["progress_note"] = args.note
         res = api_request(args.url, args.token, "PATCH", f"/api/tasks/{args.task_id}", payload)
         print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif args.cmd == "wake-ack":
+        payload = {"stage": args.stage}
+        if args.reply_message_id is not None:
+            payload["reply_message_id"] = args.reply_message_id
+        if args.note:
+            payload["note"] = args.note
+        res = api_request(args.url, args.token, "POST", f"/api/wake/{args.wake_id}/ack", payload)
+        print(json.dumps(res, ensure_ascii=False))
     elif args.cmd == "set-state":
         res = api_request(args.url, args.token, "POST", "/api/agent/state", {"state": args.state})
         print(json.dumps(res, ensure_ascii=False, indent=2))

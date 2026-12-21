@@ -63,6 +63,7 @@ const state = {
   currentTopicId: null,
   messages: [],
   tasks: [],
+  wakeRequests: [],
   security: null,
   quoteTarget: null,
   detailTaskId: null,
@@ -287,6 +288,7 @@ async function connectWebSocket() {
         state.currentTopicId = frame.payload.topic_id || state.room.active_topic_id;
         state.messages = frame.payload.messages || [];
         state.tasks = frame.payload.tasks || [];
+        state.wakeRequests = frame.payload.wake_requests || [];
         applyRoleVisibility();
         renderAll(true);
       } else if (frame.type === 'room_state') {
@@ -338,6 +340,11 @@ async function connectWebSocket() {
             else closeTaskDetail();
           }
         }
+      } else if (frame.type === 'wake_requests') {
+        if (frame.payload?.topic_id === state.currentTopicId) {
+          state.wakeRequests = frame.payload.wake_requests || [];
+          renderWakeBar();
+        }
       } else if (frame.type === 'force_disconnect') {
         state.forceDisconnected = true;
         clearTimeout(state.wsReconnectTimer);
@@ -380,6 +387,7 @@ async function switchTopic(topicId) {
     state.currentTopicId = snap.topic_id || topicId;
     state.messages = snap.messages || [];
     state.tasks = snap.tasks || [];
+    state.wakeRequests = snap.wake_requests || [];
     clearQuote();
     closeTaskDetail();
     renderAll(true);
@@ -603,6 +611,96 @@ function renderTopicTabs() {
       const tid = btn.getAttribute('data-topic-id');
       if (tid && tid !== state.currentTopicId) {
         switchTopic(tid);
+      }
+    });
+  });
+}
+
+const WAKE_STATUS_LABELS = {
+  pending: '等待 hook 下一輪 poll（最多 20 秒）',
+  hook_awake: 'hook 已醒',
+  read: '已讀，處理中',
+  replied: '已回覆',
+  blocked_by_turn: '已醒，但被回合擋住',
+  expired: '逾時未回，可再按',
+};
+const WAKE_ACTIVE = ['pending', 'hook_awake', 'read'];
+
+function latestWakeFor(target) {
+  const list = (state.wakeRequests || []).filter((w) => w.target === target);
+  return list.length ? list[list.length - 1] : null;
+}
+
+function effectiveWakeStatus(w) {
+  if (!w) return null;
+  if (WAKE_ACTIVE.includes(w.status) && Date.now() - w.requested_at > 5 * 60_000) {
+    return 'expired';
+  }
+  return w.status;
+}
+
+function renderWakeBar() {
+  const bar = $('wake-bar');
+  if (!bar || !state.room) return;
+  if (!isSupervisor()) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  const agents = getOrderedAgents().filter((a) => a.enabled);
+  const topic = (state.room.topics || []).find((t) => t.id === state.currentTopicId);
+  const buttons = agents
+    .map((ag) => {
+      const w = latestWakeFor(ag.id);
+      const st = effectiveWakeStatus(w);
+      const active = st && WAKE_ACTIVE.includes(st);
+      return `<button type="button" class="wake-btn" data-wake-target="${escapeHtml(ag.id)}" ${active ? 'disabled' : ''}>${
+        active ? `已請求喚醒 ${escapeHtml(ag.name)}（等待中）` : `喚醒 ${escapeHtml(ag.name)}`
+      }</button>`;
+    })
+    .join('');
+  const anyActive = agents.some((ag) => WAKE_ACTIVE.includes(effectiveWakeStatus(latestWakeFor(ag.id)) || ''));
+  const statuses = agents
+    .map((ag) => {
+      const w = latestWakeFor(ag.id);
+      if (!w) return '';
+      const st = effectiveWakeStatus(w);
+      const stages = [
+        w.hook_awake_at ? `hook 已醒 ${formatTime(w.hook_awake_at)}` : null,
+        w.read_at ? `已讀 ${formatTime(w.read_at)}` : null,
+        w.expired_at ? `逾時 ${formatTime(w.expired_at)}` : null,
+        w.replied_at ? `${w.late_reply ? '逾時後回覆' : '已回覆'} ${formatTime(w.replied_at)}${w.reply_message_id ? `（#${w.reply_message_id}）` : ''}` : null,
+      ].filter(Boolean).join(' · ');
+      return `<span class="wake-status wake-${escapeHtml(st)}">${escapeHtml(ag.name)}：${escapeHtml(WAKE_STATUS_LABELS[st] || st)}${stages ? ` — ${escapeHtml(stages)}` : ''}${w.note ? `（${escapeHtml(w.note)}）` : ''} · ${escapeHtml(formatTime(w.requested_at))} · ${escapeHtml(topic?.title || w.topic_title || '')}</span>`;
+    })
+    .filter(Boolean)
+    .join('');
+  bar.innerHTML = `
+    <span class="wake-bar-label">喚醒</span>
+    ${buttons}
+    <button type="button" class="wake-btn" data-wake-target="all" ${anyActive ? 'disabled' : ''}>喚醒全員</button>
+    ${statuses ? `<span class="wake-statuses">${statuses}</span>` : '<span class="wake-statuses wake-idle">按下後最多等 hook 下一輪 poll（20 秒），狀態會依序顯示 hook 已醒／已讀／已回覆。</span>'}
+  `;
+  bar.querySelectorAll('[data-wake-target]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const res = await api('/api/wake', {
+          method: 'POST',
+          body: JSON.stringify({ topic_id: state.currentTopicId, target: btn.getAttribute('data-wake-target') }),
+        });
+        if (Array.isArray(res.wake_requests)) {
+          for (const w of res.wake_requests) {
+            const i = state.wakeRequests.findIndex((x) => x.id === w.id);
+            if (i >= 0) state.wakeRequests[i] = w;
+            else state.wakeRequests.push(w);
+          }
+        }
+        renderWakeBar();
+        showToast('已請求喚醒，等待 hook 下一輪 poll（最多 20 秒）');
+      } catch (err) {
+        showToast(`喚醒失敗：${err.message}`);
+        renderWakeBar();
       }
     });
   });
@@ -1727,6 +1825,7 @@ async function deleteTopic(topicId) {
 function renderAll(scrollToBottom = false) {
   renderHeader();
   renderTopicTabs();
+  renderWakeBar();
   renderQuickChips();
   renderBanner();
   renderFloorBar();

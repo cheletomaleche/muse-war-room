@@ -24,7 +24,7 @@
 
 ### 模式 B：零額度背景自動喚醒（Muse Hatch Hook，推薦）
 使用 [`war-room-wake.sh`](war-room-wake.sh) 掛載到 Muse VM 原生的 Hatch Hook（`$HATCH_HOOK_RUNTIME`）：
-- 腳本只呼叫 `python3 muse_cli.py poll --since <last_msg_id>`（亦相容自訂 `WAR_ROOM_CLI` 如 `warroom.py`）。
+- 逐議題掃描（v2，2026-12-21 修復新議題喚醒失效）：先 snapshot 列出所有議題，再對每個議題 `poll --topic <id> --since <last_msg_id>`；任一非 PAUSED 議題有監督者／夥伴新訊息就喚醒，wake_key=`msg:<topic>:<msg_id>`，回覆務必 `send --topic <同一議題>`。不要只靠裸 poll，server 選的議題可能是舊的 EXECUTING 議題，會遮住新議題。
 - 沒輪到自己時回傳 `silent`（**0 LLM token**），輪到討論／收到已確認派單／收到複核請求時才透過 `wake` 原生開啟回合，並以原子寫入記錄 `last_wake_key` 與 `last_msg_id` 防止重複誤喚醒。
 - 建議 Hook 間隔設 ≥ 15–30 秒（2 台合計遠低於 Cloudflare 每日 10 萬次免費額度）。
 

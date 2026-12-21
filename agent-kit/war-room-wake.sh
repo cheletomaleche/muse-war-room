@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
-# Zero-token Meta Muse Hatch Hook for Cloudflare Muse War Room.
+# Zero-token Meta Muse Hatch Hook for Cloudflare Muse War Room (v3, 2026-12-21).
 #
-# Runs on Muse's OS-level hook runtime ($HATCH_HOOK_RUNTIME) without opening an LLM turn
-# unless /api/poll reports should_wake=true with a new wake_key.
+# Scans EVERY topic (not just the server-chosen one): a supervisor/peer
+# message in any non-PAUSED topic wakes the agent, keyed by topic+message id,
+# with a global message-id cursor so old messages never re-wake.
+# (v1 trusted a bare poll; a stale EXECUTING topic could hijack the wake
+#  while a fresh topic's supervisor message woke nobody.)
+# v3: explicit supervisor wake-button requests (pending_wakes in poll) wake
+# regardless of phase/next_speaker, and the hook acks hook_awake so the room
+# UI can show pending -> hook_awake -> read -> replied. Set the hook
+# definition's poll_interval_secs to 20 for <=20s wake latency (poll itself
+# is a lightweight request and burns no agent quota while idle).
 #
 # Configuration (optional env vars):
 #   WAR_ROOM_CLI       Path to muse_cli.py (or compatible warroom.py helper)
@@ -23,7 +31,6 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 
-# Load credentials from env file only if not already provided in environment.
 ENV_FILE="${WAR_ROOM_ENV_FILE:-$HOME/war-room/.env}"
 if [ -z "${WAR_ROOM_URL:-}" ] || [ -z "${WAR_ROOM_TOKEN:-}" ]; then
   if [ -r "$ENV_FILE" ]; then
@@ -35,7 +42,6 @@ if [ -z "${WAR_ROOM_URL:-}" ] || [ -z "${WAR_ROOM_TOKEN:-}" ]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
 resolve_helper() {
   local candidate
   for candidate in \
@@ -51,13 +57,6 @@ resolve_helper() {
   return 1
 }
 
-atomic_write() {
-  local target="$1"
-  local value="$2"
-  local tmp="${target}.tmp.$$"
-  printf '%s' "$value" > "$tmp" && mv -f "$tmp" "$target"
-}
-
 HELPER="$(resolve_helper || true)"
 if [ -z "$HELPER" ]; then
   log "helper_missing" '{"reason":"no muse_cli.py or warroom.py found"}'
@@ -67,119 +66,130 @@ fi
 
 STATE_DIR="${HATCH_HOOK_STATE_DIR:-$HOME/war-room/.hook-state}"
 mkdir -p "$STATE_DIR"
-WAKE_STATE_FILE="$STATE_DIR/last_wake_key"
-CURSOR_STATE_FILE="$STATE_DIR/last_msg_id"
+WAKE_FILE="$STATE_DIR/last_wake_key"
+CURSOR_FILE="$STATE_DIR/last_msg_id"
 
-LAST_MSG_ID="0"
-if [ -r "$CURSOR_STATE_FILE" ]; then
-  RAW_CURSOR="$(cat "$CURSOR_STATE_FILE" 2>/dev/null || true)"
-  if [[ "$RAW_CURSOR" =~ ^[0-9]+$ ]]; then
-    LAST_MSG_ID="$RAW_CURSOR"
+atomic_write() {
+  local tmp="$1.tmp.$$"
+  printf '%s' "$2" > "$tmp" && mv -f "$tmp" "$1"
+}
+
+SNAP="$(python3 "$HELPER" snapshot 2>/dev/null)" || SNAP=""
+if [ -z "$SNAP" ] || [ "$(printf '%s' "$SNAP" | jq -r '.ok // false' 2>/dev/null)" != "true" ]; then
+  log "snapshot_failed" '{"reason":"helper produced no ok snapshot"}'
+  silent "snapshot failed" '{}'
+  exit 0
+fi
+
+AGENT="$(printf '%s' "$SNAP" | jq -r '.me.id // .role // "muse_a"')"
+TOPICS="$(printf '%s' "$SNAP" | jq -r '.room.topics[]? | [.id, .phase] | @tsv')"
+
+CURSOR=""
+[ -r "$CURSOR_FILE" ] && CURSOR="$(cat "$CURSOR_FILE" 2>/dev/null || true)"
+SEEDING=0
+if ! [[ "$CURSOR" =~ ^[0-9]+$ ]]; then
+  CURSOR=0
+  SEEDING=1
+fi
+
+MAX_ID="$CURSOR"
+BEST_ID=0
+BEST_TOPIC=""
+BEST_SENDER=""
+BEST_PHASE=""
+BEST_WAKE_ID=0
+BEST_WAKE_TOPIC=""
+BEST_WAKE_REQ=0
+
+while IFS=$'\t' read -r TOPIC_ID PHASE; do
+  [ -n "$TOPIC_ID" ] || continue
+  OUT="$(python3 "$HELPER" poll --topic "$TOPIC_ID" --since "$CURSOR" 2>/dev/null)" || OUT=""
+  [ -n "$OUT" ] || continue
+  ROW="$(printf '%s' "$OUT" | jq -r --arg agent "$AGENT" '
+    (.unread_messages // []) as $msgs
+    | ([$msgs[] | select(
+        (.sender == "supervisor" and (.target == "all" or .target == $agent))
+        or (.sender != "supervisor" and .sender != "system" and .sender != $agent
+            and (.target == $agent or .target == "all") and .kind != "pass")
+      )] | sort_by(.id) | last) as $best
+    | [ (($best.id // 0) | tostring), ($best.sender // ""),
+        (([$msgs[]?.id // 0] | max // 0) | tostring) ] | @tsv
+  ' 2>/dev/null || true)"
+  [ -n "$ROW" ] || continue
+  IFS=$'\t' read -r REL_ID REL_SENDER TOPIC_MAX <<< "$ROW"
+  [[ "$TOPIC_MAX" =~ ^[0-9]+$ ]] && [ "$TOPIC_MAX" -gt "$MAX_ID" ] && MAX_ID="$TOPIC_MAX"
+  if [[ "$REL_ID" =~ ^[0-9]+$ ]] && [ "$REL_ID" -gt "$BEST_ID" ] && [ "$PHASE" != "PAUSED" ]; then
+    BEST_ID="$REL_ID"; BEST_TOPIC="$TOPIC_ID"; BEST_SENDER="$REL_SENDER"; BEST_PHASE="$PHASE"
   fi
-fi
-
-# Prefer --since cursor to prevent phantom re-wakes on old EXECUTING messages.
-# Fall back to plain `poll` only for legacy warroom.py helpers that do not accept --since.
-OUT=""
-if ! OUT="$(python3 "$HELPER" poll --since "$LAST_MSG_ID" 2>/dev/null)"; then
-  if [ "$(basename "$HELPER")" = "warroom.py" ]; then
-    OUT="$(python3 "$HELPER" poll 2>/dev/null)" || OUT=""
-  else
-    OUT=""
-  fi
-fi
-
-if [ -z "$OUT" ]; then
-  log "poll_failed" '{"reason":"helper produced no output"}'
-  silent "poll failed" '{}'
-  exit 0
-fi
-
-PARSED="$(printf '%s' "$OUT" | jq -r '
-  [
-    (if .ok == true then "true" else "false" end),
-    ((.agent // "none") | tostring | gsub("[\u001f\r\n]"; " ")),
-    (if .should_wake == true then "true" else "false" end),
-    ((.wake_key // "") | tostring | gsub("[\u001f\r\n]"; " ")),
-    ((.wake_reason // "") | tostring | gsub("[\u001f\r\n]"; " ")),
-    ((.room.phase // "unknown") | tostring | gsub("[\u001f\r\n]"; " ")),
-    ((([.unread_messages[]?.id // 0] | max) // 0) | tostring)
-  ] | join("\u001f")
-' 2>/dev/null || true)"
-
-if [ -z "$PARSED" ]; then
-  log "poll_parse_failed" '{"reason":"invalid JSON from helper"}'
-  silent "poll parse failed" '{}'
-  exit 0
-fi
-
-IFS=$'\x1f' read -r OK AGENT SHOULD_WAKE WAKE_KEY WAKE_REASON PHASE UNREAD_MAX <<< "$PARSED"
-
-if ! [[ "${UNREAD_MAX:-0}" =~ ^[0-9]+$ ]]; then
-  UNREAD_MAX=0
-fi
-if [ "$UNREAD_MAX" -gt "$LAST_MSG_ID" ]; then
-  MAX_MSG_ID="$UNREAD_MAX"
-else
-  MAX_MSG_ID="$LAST_MSG_ID"
-fi
-
-OK_JSON="false"
-[ "$OK" = "true" ] && OK_JSON="true"
-SHOULD_WAKE_JSON="false"
-[ "$SHOULD_WAKE" = "true" ] && SHOULD_WAKE_JSON="true"
-
-POLL_META="$(jq -cn \
-  --argjson ok "$OK_JSON" \
-  --arg agent "$AGENT" \
-  --arg phase "$PHASE" \
-  --argjson should_wake "$SHOULD_WAKE_JSON" \
-  --arg wake_key "$WAKE_KEY" \
-  --arg wake_reason "$WAKE_REASON" \
-  --argjson since "$LAST_MSG_ID" \
-  --argjson max_msg_id "$MAX_MSG_ID" \
-  '{ok:$ok,agent:$agent,phase:$phase,should_wake:$should_wake,wake_key:$wake_key,wake_reason:$wake_reason,since:$since,max_msg_id:$max_msg_id}')"
-
-log "poll" "$POLL_META"
-
-if [ "$OK" != "true" ]; then
-  NOT_OK_META="$(jq -cn --arg agent "$AGENT" '{agent:$agent}')"
-  silent "poll not ok" "$NOT_OK_META"
-  exit 0
-fi
-
-if [ "$SHOULD_WAKE" = "true" ] && [ -n "$WAKE_KEY" ]; then
-  LAST_WAKE=""
-  [ -r "$WAKE_STATE_FILE" ] && LAST_WAKE="$(cat "$WAKE_STATE_FILE" 2>/dev/null || true)"
-  if [ "$WAKE_KEY" != "$LAST_WAKE" ]; then
-    if [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ]; then
-      atomic_write "$WAKE_STATE_FILE" "$WAKE_KEY"
-      if [ "$MAX_MSG_ID" -gt "$LAST_MSG_ID" ]; then
-        atomic_write "$CURSOR_STATE_FILE" "$MAX_MSG_ID"
-      fi
+  WAKE_ROW="$(printf '%s' "$OUT" | jq -r --arg topic "$TOPIC_ID" '
+    (.server_time // 0) as $now
+    | ([.pending_wakes[]? | select(.topic_id == $topic and
+        (.status == "pending" or
+         (.status == "hook_awake" and .hook_awake_at and ($now - .hook_awake_at >= 90000))))]
+       | sort_by(.requested_at) | last) as $w
+    | [(($w.id // 0) | tostring), (($w.requested_at // 0) | tostring)] | @tsv
+  ' 2>/dev/null || true)"
+  if [ -n "$WAKE_ROW" ]; then
+    IFS=$'\t' read -r WAKE_ID WAKE_REQ <<< "$WAKE_ROW"
+    if [[ "$WAKE_ID" =~ ^[0-9]+$ ]] && [ "$WAKE_ID" -gt 0 ] && [ "$WAKE_REQ" -gt "$BEST_WAKE_REQ" ]; then
+      BEST_WAKE_ID="$WAKE_ID"; BEST_WAKE_TOPIC="$TOPIC_ID"; BEST_WAKE_REQ="$WAKE_REQ"
     fi
-    WAKE_META="$(jq -cn \
-      --arg wake_key "$WAKE_KEY" \
-      --arg wake_reason "$WAKE_REASON" \
-      --arg phase "$PHASE" \
-      --arg agent "$AGENT" \
-      --argjson max_msg_id "$MAX_MSG_ID" \
-      '{wake_key:$wake_key,wake_reason:$wake_reason,phase:$phase,agent:$agent,max_msg_id:$max_msg_id}')"
-    LABEL="${WAKE_REASON:-turn}"
-    wake "war room ($LABEL): $WAKE_KEY" "$WAKE_META"
+  fi
+done <<< "$TOPICS"
+
+log "poll" "$(jq -cn --arg agent "$AGENT" --argjson cursor "$CURSOR" \
+  --argjson max_id "$MAX_ID" --argjson best_id "$BEST_ID" --arg best_topic "$BEST_TOPIC" \
+  --argjson wake_id "$BEST_WAKE_ID" \
+  '{agent:$agent,cursor:$cursor,max_id:$max_id,best_id:$best_id,best_topic:$best_topic,wake_id:$wake_id}')"
+
+if [ "$SEEDING" = "1" ]; then
+  # First run: adopt current max as cursor, never replay history.
+  if [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ]; then
+    atomic_write "$CURSOR_FILE" "$MAX_ID"
+  fi
+  silent "cursor seeded" "$(jq -cn --argjson cursor "$MAX_ID" '{cursor:$cursor}')"
+  exit 0
+fi
+
+if [ "$BEST_WAKE_ID" -gt 0 ]; then
+  WAKE_KEY="wake:$BEST_WAKE_ID"
+  LAST=""
+  [ -r "$WAKE_FILE" ] && LAST="$(cat "$WAKE_FILE" 2>/dev/null || true)"
+  if [ "$WAKE_KEY" != "$LAST" ]; then
+    if [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ]; then
+      atomic_write "$WAKE_FILE" "$WAKE_KEY"
+      [ "$MAX_ID" -gt "$CURSOR" ] && atomic_write "$CURSOR_FILE" "$MAX_ID"
+      # Ack hook_awake (best effort: older helpers without wake-ack just skip)
+      python3 "$HELPER" wake-ack "$BEST_WAKE_ID" --stage hook_awake >/dev/null 2>&1 || true
+    fi
+    wake "war room wake request: $WAKE_KEY" "$(jq -cn \
+      --arg wake_key "$WAKE_KEY" --arg topic_id "$BEST_WAKE_TOPIC" \
+      --arg sender "supervisor" --arg phase "WAKE_REQUEST" \
+      --argjson msg_id 0 --argjson wake_id "$BEST_WAKE_ID" \
+      '{wake_key:$wake_key,topic_id:$topic_id,msg_id:$msg_id,wake_id:$wake_id,sender:$sender,phase:$phase}')"
     exit 0
   fi
-
-  # Same wake_key already delivered; keep cursor unchanged so newly arriving
-  # supervisor/peer messages remain unread until the pending wake completes.
-  DUP_META="$(jq -cn --arg phase "$PHASE" --arg wake_key "$WAKE_KEY" '{phase:$phase,wake_key:$wake_key}')"
-  silent "wake already delivered" "$DUP_META"
-  exit 0
 fi
 
-if [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ] && [ "$MAX_MSG_ID" -gt "$LAST_MSG_ID" ]; then
-  atomic_write "$CURSOR_STATE_FILE" "$MAX_MSG_ID"
+if [ "$BEST_ID" -gt "$CURSOR" ]; then
+  WAKE_KEY="msg:$BEST_TOPIC:$BEST_ID"
+  LAST=""
+  [ -r "$WAKE_FILE" ] && LAST="$(cat "$WAKE_FILE" 2>/dev/null || true)"
+  if [ "$WAKE_KEY" != "$LAST" ]; then
+    if [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ]; then
+      atomic_write "$WAKE_FILE" "$WAKE_KEY"
+      atomic_write "$CURSOR_FILE" "$MAX_ID"
+    fi
+    wake "war room message: $WAKE_KEY" "$(jq -cn \
+      --arg wake_key "$WAKE_KEY" --arg topic_id "$BEST_TOPIC" \
+      --arg sender "$BEST_SENDER" --arg phase "$BEST_PHASE" \
+      --argjson msg_id "$BEST_ID" \
+      '{wake_key:$wake_key,topic_id:$topic_id,msg_id:$msg_id,sender:$sender,phase:$phase}')"
+    exit 0
+  fi
 fi
 
-SILENT_META="$(jq -cn --arg phase "$PHASE" --argjson cursor "$MAX_MSG_ID" '{phase:$phase,cursor:$cursor}')"
-silent "no new turn" "$SILENT_META"
+if [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ] && [ "$MAX_ID" -gt "$CURSOR" ]; then
+  atomic_write "$CURSOR_FILE" "$MAX_ID"
+fi
+silent "no new turn" "$(jq -cn --argjson cursor "$MAX_ID" '{cursor:$cursor}')"
