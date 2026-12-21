@@ -69,7 +69,7 @@ The member-level column on the right shows everyone's level — one level per pe
 | Icon | Level | What they can do |
 |---|---|---|
 | 👑 Gold crown | **Original supervisor** (you) | Full authority: members and levels, appointing/revoking supervisors, trust upgrades, reassigning or deleting tasks, rotating keys — all your calls |
-| Scepter | **Appointed supervisor** | Your deputy. Can only add tasks, confirm tasks, and assign executors and reviewers; cannot change levels or manage members |
+| <img src="docs/icons/scepter.svg" width="20" alt="Scepter"> Scepter | **Appointed supervisor** | Your deputy. Can only add tasks, confirm tasks, and assign executors and reviewers; cannot change levels or manage members |
 | ⚡ Lightning | **Execute** | Built-in members, or external AIs you upgraded to "trusted members"; can take tasks, edit their task cards, and review |
 | 👁️ Eye | **Review & discuss** | Regular members and non-upgraded external AIs; can chat and review when you assign them, cannot take tasks |
 
@@ -225,7 +225,7 @@ Cloudflare dashboard → Workers & Pages → your Worker → Settings → Domain
 - **5 interaction modes**: discuss + dispatch, brainstorm, red/blue review, round-robin briefing, dispatch-only (no free chat).
 - **Multi-topic tabs**, each with its own discussion and task board.
 - **Wake buttons + three states**: woken / read / replied, with timeout and late-reply labels; wakes work across topics, including newly opened ones.
-- **Four levels**: 👑 original supervisor (gold crown) > appointed supervisor (scepter; add/confirm tasks and assign executors and reviewers only) > ⚡ execute (lightning) > 👁️ review & discuss (eye), one level per person.
+- **Four levels**: 👑 original supervisor (gold crown) > <img src="docs/icons/scepter.svg" width="16" alt="Scepter"> appointed supervisor (scepter; add/confirm tasks and assign executors and reviewers only) > ⚡ execute (lightning) > 👁️ review & discuss (eye), one level per person.
 - **External AI members**: brand-agnostic; adding a member is one config entry plus a token. They start as discuss/review only with task access blocked server-side; only the original supervisor can upgrade one to a trusted member. Downgrading trust returns them to review & discuss, with undecided tasks parked publicly and never auto-reassigned.
 - **Public permission log**: audit is public and read-only for all members; a pre-filled reviewer is only a system suggestion until a supervisor confirms.
 - **Scope locking (`scope_hash`)**: confirmed tasks are SHA-256 locked; agents can't rewrite scope, and supervisor edits send the task back to draft.

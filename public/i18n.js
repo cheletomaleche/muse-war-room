@@ -349,7 +349,20 @@
     '分鐘': 'min',
     '正式進入平行執行': 'now executing in parallel',
     '待指派（停放）': 'unassigned (parked)',
-    '複核': 'Reviewer'
+    '複核': 'Reviewer',
+    '已請求喚醒，等待 hook 下一輪 poll（最多 20 秒）': 'Wake requested — waiting for the next hook poll (up to 20s)',
+    '等待 hook 下一輪 poll（最多 20 秒）': 'Waiting for the next hook poll (up to 20s)',
+    '已醒，但被回合擋住': 'Awake, but blocked by the turn order',
+    '逾時未回，可再按': 'Timed out — you can wake again',
+    '逾時後回覆': 'Replied after timeout',
+    '已讀，處理中': 'Read — working on it',
+    'hook 已醒': 'Hook awake',
+    '已請求喚醒': 'Wake requested for',
+    '喚醒失敗': 'Wake failed',
+    '等待中': 'waiting…',
+    '已回覆': 'Replied',
+    '已讀': 'Read',
+    '逾時': 'Timed out'
   };
   var KEYS = Object.keys(DICT).sort(function (a, b) { return b.length - a.length; });
   var SKIP = '.msg-body,.msg-quote-excerpt,.msg-sender,.task-title-text,[data-no-i18n],script,style';
@@ -358,7 +371,7 @@
     if (!s || !/[\u4e00-\u9fff]/.test(s)) return s;
     var trimmed = s.trim();
     if (DICT[trimmed]) return s.replace(trimmed, DICT[trimmed]);
-    var out = s.replace(/等待 (.+?) 發言中…/g,'Waiting for $1 to speak…').replace(/ 與 /g,' and ').replace(/以「(.+?)」發言，或 (.+?) 指定對象[^（]*（Enter 傳送，Shift\+Enter 換行）/g,'Speak as "$1", or mention $2… (Enter to send, Shift+Enter for newline)').replace(/給 (.+?)（scope/g,'to $1 (scope').replace(/(\d+)\s*m 前/g,'$1m ago').replace(/(\d+)\s*h 前/g,'$1h ago').replace(/(\d+)\s*天前/g,'$1d ago').replace(/(.+?) 已提交分工草案，等待監督者確認開工。/g,'$1 submitted a task draft, waiting for the supervisor to confirm.').replace(/(\d+) 項/g,'$1 tasks').replace(/任務 (T-\d+)「(.+?)」已送交 (.+?) 交叉複核。/g,'Task $1 "$2" sent to $3 for cross-review.');
+    var out = s.replace(/已請求喚醒 (.+?)（等待中）/g,'Wake requested for $1 (waiting…)').replace(/喚醒失敗：/g,'Wake failed: ').replace(/等待 (.+?) 發言中…/g,'Waiting for $1 to speak…').replace(/ 與 /g,' and ').replace(/以「(.+?)」發言，或 (.+?) 指定對象[^（]*（Enter 傳送，Shift\+Enter 換行）/g,'Speak as "$1", or mention $2… (Enter to send, Shift+Enter for newline)').replace(/給 (.+?)（scope/g,'to $1 (scope').replace(/(\d+)\s*m 前/g,'$1m ago').replace(/(\d+)\s*h 前/g,'$1h ago').replace(/(\d+)\s*天前/g,'$1d ago').replace(/(.+?) 已提交分工草案，等待監督者確認開工。/g,'$1 submitted a task draft, waiting for the supervisor to confirm.').replace(/(\d+) 項/g,'$1 tasks').replace(/任務 (T-\d+)「(.+?)」已送交 (.+?) 交叉複核。/g,'Task $1 "$2" sent to $3 for cross-review.');
     for (var i = 0; i < KEYS.length; i++) {
       var k = KEYS[i];
       if (k.length >= 2 && out.indexOf(k) !== -1) out = out.split(k).join(DICT[k]);
