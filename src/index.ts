@@ -142,6 +142,7 @@ export default {
       '.webp': 'image/webp',
       '.ico': 'image/x-icon',
       '/manifest.json': 'application/manifest+json; charset=utf-8',
+      '/manifest.en.json': 'application/manifest+json; charset=utf-8',
     };
     const ext = url.pathname.includes('.')
       ? url.pathname.slice(url.pathname.lastIndexOf('.')).toLowerCase()
@@ -155,6 +156,16 @@ export default {
     if (url.pathname === '/sw.js') {
       headers.set('cache-control', 'no-cache');
       headers.set('service-worker-allowed', '/');
+    }
+    // The HTML shell must revalidate on every navigation, or phones
+    // keep booting a stale shell (old asset versions, old UI) from
+    // the HTTP cache even though a new deploy is live.
+    if (url.pathname === '/' || url.pathname.endsWith('.html')) {
+      headers.set('cache-control', 'no-cache');
+    }
+    // Versioned assets (?v=...) are immutable per version.
+    if (url.searchParams.has('v')) {
+      headers.set('cache-control', 'public, max-age=31536000, immutable');
     }
     return new Response(assetResponse.body, {
       status: assetResponse.status,

@@ -5215,6 +5215,40 @@ export class WarRoomDO extends DurableObject<Env> {
 
   private handleExportConversation(url: URL): Response {
     const format = url.searchParams.get('format') === 'txt' ? 'txt' : 'md';
+    const en = url.searchParams.get('lang') === 'en';
+    const L = en
+      ? {
+          exportTitle: 'Conversation export',
+          exportedAt: 'Exported at',
+          scope: 'Scope',
+          allTopics: 'All topics',
+          messages: 'messages',
+          topic: 'Topic',
+          noMessages: '(no messages)',
+          replyTo: (id: number) => `(reply to #${id})`,
+          taskCards: 'Task cards',
+          owner: 'owner',
+          reviewer: 'reviewer',
+          description: 'Description',
+          deliverable: 'Deliverable',
+          forbidden: 'Forbidden',
+        }
+      : {
+          exportTitle: '對話匯出',
+          exportedAt: '匯出時間',
+          scope: '範圍',
+          allTopics: '全部議題',
+          messages: '則訊息',
+          topic: '議題',
+          noMessages: '（無訊息）',
+          replyTo: (id: number) => `（回覆 #${id}）`,
+          taskCards: '任務卡',
+          owner: '負責',
+          reviewer: '複核',
+          description: '說明',
+          deliverable: '交付',
+          forbidden: '禁止',
+        };
     const topicParam = url.searchParams.get('topic') || undefined;
     const meta = this.getMetaRow();
     const topics = this.buildTopicSummaries().filter(
@@ -5230,45 +5264,45 @@ export class WarRoomDO extends DurableObject<Env> {
       (t) => !topicParam || t.topic_id === topicParam
     );
     const fmtTime = (ms: number) =>
-      new Intl.DateTimeFormat('zh-TW', {
+      new Intl.DateTimeFormat(en ? 'en-GB' : 'zh-TW', {
         timeZone: 'Asia/Taipei',
         year: 'numeric', month: '2-digit', day: '2-digit',
         hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
       }).format(new Date(ms));
     const lines: string[] = [];
     if (format === 'md') {
-      lines.push(`# ${meta.title} — 對話匯出`, '');
-      lines.push(`- 匯出時間：${fmtTime(Date.now())}（Asia/Taipei）`);
-      lines.push(`- 範圍：${topicParam ? topics[0].title : '全部議題'}（${messages.length} 則訊息）`, '');
+      lines.push(`# ${meta.title} — ${L.exportTitle}`, '');
+      lines.push(`- ${L.exportedAt}: ${fmtTime(Date.now())} (Asia/Taipei)`);
+      lines.push(`- ${L.scope}: ${topicParam ? topics[0].title : L.allTopics} (${messages.length} ${L.messages})`, '');
     } else {
-      lines.push(`${meta.title} — 對話匯出`);
-      lines.push(`匯出時間：${fmtTime(Date.now())}（Asia/Taipei）`);
-      lines.push(`範圍：${topicParam ? topics[0].title : '全部議題'}（${messages.length} 則訊息）`, '');
+      lines.push(`${meta.title} — ${L.exportTitle}`);
+      lines.push(`${L.exportedAt}: ${fmtTime(Date.now())} (Asia/Taipei)`);
+      lines.push(`${L.scope}: ${topicParam ? topics[0].title : L.allTopics} (${messages.length} ${L.messages})`, '');
     }
     for (const topic of topics) {
-      lines.push(format === 'md' ? `## 議題：${topic.title}` : `=== 議題：${topic.title} ===`, '');
+      lines.push(format === 'md' ? `## ${L.topic}: ${topic.title}` : `=== ${L.topic}: ${topic.title} ===`, '');
       const topicMsgs = messages.filter((m) => m.topic_id === topic.id);
-      if (topicMsgs.length === 0) lines.push('（無訊息）', '');
+      if (topicMsgs.length === 0) lines.push(L.noMessages, '');
       for (const m of topicMsgs) {
-        const reply = m.meta?.reply_to_id ? `（回覆 #${m.meta.reply_to_id}）` : '';
+        const reply = m.meta?.reply_to_id ? L.replyTo(m.meta.reply_to_id) : '';
         if (format === 'md') {
-          lines.push(`**[${fmtTime(m.created_at)}] ${m.sender_name}**${reply}：`, '', m.content, '');
+          lines.push(`**[${fmtTime(m.created_at)}] ${m.sender_name}**${reply}:`, '', m.content, '');
         } else {
-          lines.push(`[${fmtTime(m.created_at)}] ${m.sender_name}${reply}：${m.content}`, '');
+          lines.push(`[${fmtTime(m.created_at)}] ${m.sender_name}${reply}: ${m.content}`, '');
         }
       }
       const topicTasks = tasks.filter((t) => t.topic_id === topic.id);
       if (topicTasks.length > 0) {
-        lines.push(format === 'md' ? '### 任務卡' : '--- 任務卡 ---', '');
+        lines.push(format === 'md' ? `### ${L.taskCards}` : `--- ${L.taskCards} ---`, '');
         for (const t of topicTasks) {
           lines.push(
             format === 'md'
-              ? `- **${t.id}** ${t.title}（${t.status}，負責：${t.assignee}${t.reviewer ? `，複核：${t.reviewer}` : ''}）`
-              : `- ${t.id} ${t.title}（${t.status}，負責：${t.assignee}${t.reviewer ? `，複核：${t.reviewer}` : ''}）`
+              ? `- **${t.id}** ${t.title} (${t.status}, ${L.owner}: ${t.assignee}${t.reviewer ? `, ${L.reviewer}: ${t.reviewer}` : ''})`
+              : `- ${t.id} ${t.title} (${t.status}, ${L.owner}: ${t.assignee}${t.reviewer ? `, ${L.reviewer}: ${t.reviewer}` : ''})`
           );
-          if (t.description) lines.push(`  - 說明：${t.description}`);
-          if (t.deliverable) lines.push(`  - 交付：${t.deliverable}`);
-          if (t.forbidden) lines.push(`  - 禁止：${t.forbidden}`);
+          if (t.description) lines.push(`  - ${L.description}: ${t.description}`);
+          if (t.deliverable) lines.push(`  - ${L.deliverable}: ${t.deliverable}`);
+          if (t.forbidden) lines.push(`  - ${L.forbidden}: ${t.forbidden}`);
         }
         lines.push('');
       }

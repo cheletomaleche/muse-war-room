@@ -49,7 +49,7 @@ async function req(p, { method = 'GET', token = null, body = null, headers = {},
   } catch {
     // non-json
   }
-  return { status: res.status, text, json };
+  return { status: res.status, text, json, headers: res.headers };
 }
 
 async function run() {
@@ -1997,6 +1997,45 @@ async function run() {
   const qrJs = await req('/qr.js', { room: null });
   assert.equal(qrJs.status, 200, 'qr.js served');
   assert.ok(qrJs.text.includes('WarRoomQR'), 'qr encoder present');
+  // QR scan regression: when the phone already has the war room open
+  // (installed PWA / existing tab), scanning only changes the hash —
+  // app.js must exchange on hashchange/foreground, not only at boot,
+  // or the scan silently does nothing.
+  const appJsQrRegression = await req('/app.js', { room: null });
+  assert.equal(appJsQrRegression.status, 200, 'app.js served');
+  assert.ok(appJsQrRegression.text.includes("addEventListener('hashchange'"), 'QR exchange listens for hashchange');
+  assert.ok(appJsQrRegression.text.includes("tryQrLoginFromHash"), 'QR exchange handler present');
+  // Stale-shell regression: HTML shell and SW must revalidate so
+  // phones pick up new deploys; versioned assets stay immutable.
+  assert.match(index29.headers.get('cache-control') || '', /no-cache/, 'HTML shell is no-cache');
+  const swJsQrRegression = await req('/sw.js', { room: null });
+  assert.match(swJsQrRegression.headers.get('cache-control') || '', /no-cache/, 'sw.js is no-cache');
+  const versionedAsset = await req('/app.js?v=e2e-test', { room: null });
+  assert.match(versionedAsset.headers.get('cache-control') || '', /immutable/, 'versioned assets are immutable');
+  // QR readability regression: format-information bits must be placed
+  // LSB-first; MSB-first placement produced codes no camera could
+  // read (data modules were correct, format bits were reversed).
+  {
+    const vm = await import('node:vm');
+    const sandbox = { window: {}, TextEncoder };
+    vm.createContext(sandbox);
+    vm.runInContext(qrJs.text, sandbox);
+    const qrUrl = `${BASE}/#qr=${'a1'.repeat(24)}`;
+    const m = sandbox.window.WarRoomQR.matrix(qrUrl);
+    assert.ok(m && m.size > 0, 'qr matrix generated');
+    const pos1 = [[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],[7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]];
+    let fmt = 0;
+    pos1.forEach(([x, y], i) => { fmt |= (m.modules[y][x] & 1) << i; });
+    const unmasked = fmt ^ 0x5412;
+    assert.equal(unmasked >>> 13, 0, 'format EC-level bits are M (00)');
+    assert.equal((unmasked >>> 10) & 7, m.mask, 'format mask bits match chosen mask');
+    // BCH check: (data<<10 | remainder) must be divisible by 0x537.
+    let rem = unmasked;
+    while (rem.toString(2).length >= 0x537.toString(2).length) {
+      rem ^= 0x537 << (rem.toString(2).length - 0x537.toString(2).length);
+    }
+    assert.equal(rem, 0, 'format BCH remainder is valid');
+  }
 
 
   // 30. Web Push: VAPID, device-bound subscriptions, generic payloads,

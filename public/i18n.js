@@ -110,7 +110,6 @@
     '🔒 純派單模式': '🔒 Dispatch only',
     '討論輪次': 'Discussion rounds',
     '討論輪次與每日派單統計': 'Discussion rounds & daily dispatch stats',
-    '協作與會者': 'Participants',
     '與會者連線狀態': 'Participant connection status',
     '點任一成員的': 'Click a member’s',
     '議題分頁列': 'Topic tabs',
@@ -432,22 +431,240 @@
     '等待中': 'waiting…',
     '已回覆': 'Replied',
     '已讀': 'Read',
-    '逾時': 'Timed out'
+    '逾時': 'Timed out',
+    '喚醒與回執狀態': 'Wake & receipt status',
+    '升級信任': 'Promote to trusted',
+    '降回普通': 'Demote to ordinary',
+    '例：gemini_1 或 reviewer_1（留空自動 agent_N）': 'e.g. gemini_1 or reviewer_1 (blank = auto agent_N)',
+    '與': 'and',
+    '（已停用）': '(disabled)',
+    '已停用': 'Disabled',
+    '待指派': 'Unassigned',
+    '（待指派）': '(unassigned)',
+    '（待改派）': '(unassigned)',
+    '（系統建議）': ' (system suggestion)',
+    '（系統建議，確認才算監督者決定）': '(system suggestion; counts as supervisor decision once confirmed)',
+    '負責：': 'Owner: ',
+    '提案：': 'Proposed by: ',
+    '操作者 ': 'Actor: ',
+    '退回修改': 'Request changes',
+    '已退回修改': 'Sent back for changes',
+    '✓ 複核通過': '✓ Approve review',
+    '複核通過並完成': 'Review approved — completed',
+    '新密鑰已立即生效且僅顯示這一次。下方 AI 指令與人類邀請已自動帶入這把 Token，請直接點綠色按鈕複製。': 'The new key is active immediately and shown only this once. The AI instructions and human invite below already include this token — just tap a green button to copy.',
+    '我已複製保存，關閉': 'Copied & saved — close',
+    '尚未設定': 'Not configured',
+    '點擊指派給你的任務可更新進度或提交複核': 'Click a task assigned to you to update progress or submit for review',
+    '你的成員資格已被停用、移除或密鑰已換發，請向管理者索取新 Token 後重新登入。': 'Your membership was disabled or removed, or your key was rotated. Ask the supervisor for a new token and sign in again.',
+    '修改戰情室名稱': 'Rename the war room',
+    '點擊可快速修改顯示名稱': 'Click to quickly rename',
+    '剪貼簿目前是空的': 'Clipboard is empty',
+    '已貼上剪貼簿內容': 'Pasted from clipboard',
+    '請按 Ctrl/Cmd+V 或長按輸入框貼上': 'Press Ctrl/Cmd+V or long-press the input to paste',
+    '已增加 4 輪討論額度': 'Added 4 discussion rounds',
+    '已延長 4 輪討論': 'Extended discussion by 4 rounds',
+    '找不到原訊息（可能已被刪除）': 'Original message not found (it may have been deleted)',
+    '目前為「純派單模式」': 'Dispatch-only mode',
+    '為避免不必要資料曝露，純派單模式下不載入聊天紀錄；請從右側看板檢視指派給你的任務卡。': 'To avoid unnecessary exposure, chat history is not loaded in dispatch-only mode; use the board on the right to see tasks assigned to you.',
+    '直接輸入議題讓與會者即時討論並提出分工草案。每則訊息皆可引用或複製。': 'Type a topic to let participants discuss live and propose task drafts. Every message can be quoted or copied.',
+    '已刪除任務': 'Task deleted',
+    '編輯／改派': 'Edit / reassign',
+    '✓ 確認此項派單': '✓ Confirm this assignment',
+    '重新派發': 'Redispatch',
+    '✓ 驗收完成': '✓ Accept & complete',
+    '開始執行': 'Start executing',
+    '已更新為執行中': 'Marked in progress',
+    '送交複核': 'Submit for review',
+    '已送交複核': 'Submitted for review',
+    '標記完成': 'Mark done',
+    '已標記完成': 'Marked done',
+    '回報卡關': 'Report blocked',
+    '已回報卡關': 'Reported blocked',
+    '（普通成員・複核）': '(ordinary member · reviewer)',
+    '刪除任務（tombstone）': 'Task deleted (tombstone)',
+    '內建': 'Built-in',
+    '再點確認移除': 'Click again to confirm removal',
+    '核發中…': 'Issuing…',
+    'Cloudflare Secret 已加密啟用': 'Cloudflare Secret encrypted & active',
+    '已刪除議題分頁': 'Topic tab deleted',
+    '驗證失敗，請確認 Token 是否正確。': 'Auth failed — check that the token is correct.',
+    '複核人不能與負責人相同（自複核硬擋），請換一位複核人': 'Reviewer cannot be the same as the owner (self-review is blocked); pick another reviewer',
+    '已複製 .env 連線設定': 'Copied .env connection settings',
+    'QR 登入失敗': 'QR sign-in failed',
+    '下一步選項：1) 改派（任務卡「編輯／改派」後重新確認派單）2) 凍結（保持卡關）3) 完成（任務卡「驗收完成」）4) 刪除（任務卡「刪除」）。系統也已在房裡留言通知。': 'Next options: 1) Reassign (open the task card, Edit / reassign, then confirm dispatch again) 2) Freeze (keep blocked) 3) Complete (task card: Accept & complete) 4) Delete (task card: Delete). The system also posted a notice in the room.',
+    '💬 已切換為「討論＋派單」（標準戰情：受控討論後提分工草案）。': '💬 Switched to Discuss + Dispatch (standard war room: controlled discussion, then task drafts).',
+    '💡 已切換為「腦力激盪」（放寬發散輪次，鼓勵多元點子與創意延伸）。': '💡 Switched to Brainstorm (relaxed rounds, divergent ideas encouraged).',
+    '⚔️ 已切換為「紅藍攻防／審查」（鼓勵反方挑錯、風險挑戰與邊界驗證）。': '⚔️ Switched to Red-team review (challenge flaws, risks, and boundaries).',
+    '📋 已切換為「輪流簡報同步」（每人精簡回報 1 輪即自動收斂）。': '📋 Switched to Round-robin briefings (one brief report each, then converge).',
+    '🔒 已切換為「純派單模式」（停止 AI 討論互聊，僅執行已確認派單）。': '🔒 Switched to Dispatch only (AI chat stopped; only confirmed assignments run).',
+    '已醒，但被回合擋住（未提供原因）': 'Awake, but blocked by the turn order (no reason given)',
+    '戰情系統': 'War room system',
+    '公開停放等待監督者決定：改派／凍結（保持卡關）／完成／刪除。': 'Parked publicly awaiting the supervisor decision: reassign / freeze (keep blocked) / complete / delete.',
+    '未決任務不會回到被降級者手上；之後監督者可再新指派他複核。': 'Undecided tasks will not return to the demoted member; the supervisor may newly assign them as reviewer later.',
+    '之後你可再新指派他複核；目前沒有未決任務卡需要處置。': 'You may newly assign them as reviewer later; no undecided task cards need handling right now.',
+    '若要派執行任務給他，需先重新升級為信任成員。': 'To assign execution tasks to them, first promote them back to trusted member.',
+    '但未決任務不再屬於他、不會再因任務喚醒他執行；已指派給他的複核也已解除，': 'but undecided tasks no longer belong to them and will not wake them to execute; their assigned reviews were also unassigned,',
+    '之後由你決定是否再新指派他複核。': 'and you decide later whether to newly assign them as reviewer.',
+    '下一步選項：1) 改派——開啟任務卡「編輯／改派」換負責人或複核人，改派後重新確認派單；': 'Next options: 1) Reassign — open the task card, Edit / reassign to change owner or reviewer, then confirm dispatch again;',
+    '2) 凍結——保持卡關不動，之後再決定；3) 完成——開啟任務卡按「驗收完成」；': '2) Freeze — keep it blocked and decide later; 3) Complete — open the task card and tap Accept & complete;',
+    '4) 刪除——開啟任務卡按「刪除」。系統不會自動轉派。': '4) Delete — open the task card and tap Delete. The system never auto-reassigns.',
+    '複核歸屬已解除並公開停放，未自動更換；等待監督者決定複核人。': 'The review assignment was removed and parked publicly, not auto-replaced; awaiting the supervisor to decide the reviewer.',
+    '複核歸屬已解除並公開停放，未自動更換，等待監督者決定複核人。': 'The review assignment was removed and parked publicly, not auto-replaced, awaiting the supervisor to decide the reviewer.',
+    '複核歸屬公開停放、未自動更換，等待你指派複核人（可指派普通成員複核）。': 'The review assignment is parked publicly, not auto-replaced, awaiting you to assign a reviewer (ordinary members may review).',
+    '複核歸屬公開停放，未自動更換；等待監督者指派複核人。': 'The review assignment is parked publicly, not auto-replaced; awaiting the supervisor to assign a reviewer.',
+    '原複核人與負責人相同，不可自複核': 'the original reviewer is the owner; self-review is not allowed',
+    '原複核人已不在成員名單': 'the original reviewer is no longer a member',
+    '未附說明': 'no note attached',
+    '目前沒有待確認的分工草案，請先新增或請與會者提出草案。': 'No drafts awaiting confirmation yet — add one or ask participants to propose drafts first.',
+    '草案中有僅討論的外部成員被指派執行任務；請先由監督者升級為信任成員、改派給可接任務的成員，或刪除該草案。': 'A draft assigns execution to a discuss-only external member; the supervisor must first promote them to trusted, reassign to a member who can take tasks, or delete the draft.',
+    '（原為系統建議，確認即監督者決定）': ' (originally a system suggestion; confirming makes it the supervisor decision)',
+    '🛑 監督者已暫停本議題運作，所有與會代理均進入靜止待命。': '🛑 The supervisor paused this topic; all participating agents are on standby.',
+    '▶ 監督者已恢復運作，回到「平行執行」階段。': '▶ The supervisor resumed; back to the parallel execution phase.',
+    '▶ 監督者已恢復戰情室（待機中）。': '▶ The supervisor resumed the war room (idle).',
+    '目前為純派單模式，請先切換回「討論＋派單」模式。': 'Dispatch-only mode is on; switch back to Discuss + Dispatch first.',
+    '至少需保留一個議題分頁，請先開啟新議題再刪除此頁。': 'At least one topic tab must remain; open a new topic before deleting this one.',
+    '請輸入與會者名稱': 'Enter a participant name',
+    '與會者 ID 需為 2–32 字元小寫英文、數字、底線或連字號，且不可使用系統保留字': 'Participant ID must be 2-32 chars of lowercase letters, digits, underscores or hyphens, and not a reserved word',
+    '自訂 Token 至少需 16 字元且不可使用範本字串': 'Custom token must be at least 16 chars and not a template string',
+    '新 Token 至少需 16 字元且不可使用範本字串': 'New token must be at least 16 chars and not a template string',
+    '此 Token 已被管理者或其他與會者使用，請換一組': 'This token is already used by the supervisor or another participant; choose another',
+    '等級／信任升降與其他管理權限須原始監督者同意，也不能動原始監督者。': 'Level/trust changes and other admin rights need the root supervisor consent, and the root supervisor cannot be touched.',
+    '之後須由原始監督者重新指派，才會再成為監督者。': 'The root supervisor must re-appoint them before they become a supervisor again.',
+    '此與會者沒有對應的 Cloudflare Secret 備援，無法重置為環境密鑰': 'This participant has no matching Cloudflare Secret fallback, so it cannot be reset to the env key',
+    '至少需保留一位與會者': 'At least one participant must remain',
+    'Token 無效或已停用，請重新確認': 'Token invalid or disabled; please check again',
+    '全部議題': 'All topics'
   };
   var KEYS = Object.keys(DICT).sort(function (a, b) { return b.length - a.length; });
-  var SKIP = '.msg-body,.msg-quote-excerpt,.msg-sender,.task-title-text,[data-no-i18n],script,style';
+  var SKIP = '.msg-body,.msg-quote-excerpt,.msg-sender,.task-title-text,.task-row-title,.presence-name,#td-title,#td-desc,#td-forbidden,[data-no-i18n],script,style';
+
+  var PATTERNS = [
+    [/已請求喚醒 (.+?)（等待中）/g, 'Wake requested for $1 (waiting…)'],
+    [/喚醒失敗：/g, 'Wake failed: '],
+    [/等待 (.+?) 發言中…/g, 'Waiting for $1 to speak…'],
+    [/以「(.+?)」發言，或 (.+?) 指定對象[^（]*（Enter 傳送，Shift\+Enter 換行）/g, 'Speak as "$1", or mention $2… (Enter to send, Shift+Enter for newline)'],
+    [/以「(.+?)」發言…（Enter 傳送，Shift\+Enter 換行）/g, 'Speak as "$1"… (Enter to send, Shift+Enter for newline)'],
+    [/給 (.+?)（scope/g, 'to $1 (scope'],
+    [/(\d+)\s*s 前/g, '$1s ago'],
+    [/(\d+)\s*m 前/g, '$1m ago'],
+    [/(\d+)\s*h 前/g, '$1h ago'],
+    [/(\d+)\s*天前/g, '$1d ago'],
+    [/(.+?) 已提交分工草案，等待監督者確認開工。/g, '$1 submitted a task draft, waiting for the supervisor to confirm.'],
+    [/⚠ (\d+) 項草案待確認/g, '⚠ $1 draft(s) awaiting confirmation'],
+    [/任務 (T-[\w-]+)「(.+?)」已送交 (.+?) 交叉複核。/g, 'Task $1 "$2" sent to $3 for cross-review.'],
+    [/任務 (T-[\w-]+) 範圍已改，原確認自動失效並退回草案/g, 'Task $1 scope changed; prior confirmation voided, back to draft'],
+    [/⚠️ 任務 (T-[\w-]+) 範圍內容已變更（scope #(\S+) → #(\S+)），原確認自動失效並退回草案，請重新確認後再派單。/g, '⚠️ Task $1 scope changed (scope #$2 → #$3); prior confirmation voided and back to draft. Please reconfirm before dispatching.'],
+    [/⚠️ 任務 (T-[\w-]+)「(.+?)」回報卡關（(.+?)）：/g, '⚠️ Task $1 "$2" reported blocked ($3): '],
+    [/⏰ 任務 (T-[\w-]+)「(.+?)」（(.+?)）租約已過期，已自動釋放執行權，請監督者決定重派或取消。/g, '⏰ Task $1 "$2" ($3) lease expired; execution rights auto-released. Supervisor: please decide to redispatch or cancel.'],
+    [/✅ 所有已確認分工（共 (\d+) 項）均已完成，請監督者驗收！/g, '✅ All confirmed assignments ($1 total) are done — supervisor, please accept!'],
+    [/🗑️ (.+?)刪除了任務 (T-[\w-]+)「(.+?)」（原狀態 (\S+?)、負責 (.+?)、複核 (.+?)）。刪除理由：(.+?)。刪除前進度快照保留在 audit。/g, '🗑️ $1 deleted task $2 "$3" (was $4, owner $5, reviewer $6). Reason: $7. The pre-deletion progress snapshot is kept in audit.'],
+    [/🔀 監督者改派：任務 (T-[\w-]+)「(.+?)」負責人 (.+?) → (.+?)；複核人 (.+?) → (.+?)（由 (.+?) 決定，紀錄見卡片備註與 audit）。/g, '🔀 Supervisor reassignment: task $1 "$2" owner $3 → $4; reviewer $5 → $6 (decided by $7; see card notes and audit).'],
+    [/\[監督者改派\] (.+?)決定：負責人 (.+?) → (.+?)；複核人 (.+?) → (.+?)。紀錄見 audit。/g, '[Supervisor reassignment] $1 decided: owner $2 → $3; reviewer $4 → $5. See audit.'],
+    [/解除歸屬的任務卡：(.+?)（等待改派／凍結／完成／刪除）/g, 'Unassigned task cards: $1 (awaiting reassign / freeze / complete / delete)'],
+    [/\[降級處置\]「(.+?)」已降回普通成員（只保留複核角色），此卡解除(.+?)歸屬，/g, '[Demotion] "$1" was demoted to ordinary member (reviewer role only); this card is unassigned from $2,'],
+    [/ℹ️ 監督者：「(.+?)」已降回普通成員（只保留複核角色），仍可被喚醒參與討論，/g, 'ℹ️ Supervisor: "$1" was demoted to ordinary member (reviewer role only) and can still be woken for discussion,'],
+    [/⚠️ 監督者：「(.+?)」已降回普通成員（只保留複核角色），仍可被喚醒參與討論，/g, '⚠️ Supervisor: "$1" was demoted to ordinary member (reviewer role only) and can still be woken for discussion,'],
+    [/以下 (\d+) 張卡已解除歸屬並公開停放，進度在看板上可見，等待你處置：(.+?)。/g, 'The following $1 card(s) were unassigned and parked publicly; progress is visible on the board, awaiting your handling: $2.'],
+    [/(.+?)「(.+?)」（原(.+?)，(.+?)）/g, '$1 "$2" (was $3, $4)'],
+    [/(.+?) 表示無補充，討論收斂，等待監督者確認或指示。/g, '$1 has nothing to add; discussion converged, awaiting supervisor confirmation or instructions.'],
+    [/\[待監督者決定\] 草案原複核人 (.+?) 不可直接指派（(.+?)），/g, '[Awaiting supervisor decision] Draft reviewer $1 cannot be assigned directly ($2),'],
+    [/\[待監督者決定\] 草案原複核人 (.+?) 是普通成員，只能由監督者新指派複核；/g, '[Awaiting supervisor decision] Draft reviewer $1 is an ordinary member and can only be newly assigned as reviewer by the supervisor;'],
+    [/\[待監督者決定\] 草案原複核人 (.+?) 不可複核此卡（(.+?)），複核歸屬已解除並公開停放，未自動更換；等待監督者決定複核人。/g, '[Awaiting supervisor decision] Draft reviewer $1 cannot review this card ($2); the review assignment was removed and parked publicly, not auto-replaced; awaiting the supervisor to decide the reviewer.'],
+    [/\[待監督者決定\] 原複核人 (.+?) 不可繼續複核此卡（(.+?)），複核歸屬已解除並公開停放，未自動更換；等待監督者決定複核人。/g, '[Awaiting supervisor decision] Original reviewer $1 cannot keep reviewing this card ($2); the review assignment was removed and parked publicly, not auto-replaced; awaiting the supervisor to decide the reviewer.'],
+    [/\[待監督者決定\] 此卡已送交複核但尚無複核人，/g, '[Awaiting supervisor decision] This card was submitted for review but has no reviewer yet,'],
+    [/📋 輪流簡報同步完成（共 (\d+) 位與會者回報），等待監督者檢視或下達下一步。/g, '📋 Round-robin briefings complete ($1 participant(s) reported); awaiting the supervisor to review or give next steps.'],
+    [/已達本輪討論上限（(\d+)\/(\d+)），自動暫停等待監督者拍板或點擊「繼續討論」。/g, 'Discussion round limit reached ($1/$2); auto-paused awaiting the supervisor decision or tap Continue discussion.'],
+    [/執行期間成員互相提問已達上限（(\d+)\/(\d+)），後續需由監督者協調。/g, 'Cross-question limit during execution reached ($1/$2); the supervisor needs to coordinate from here.'],
+    [/已達每日派單上限（(\d+)\/(\d+)），請於設定調整上限後再派單。/g, 'Daily dispatch limit reached ($1/$2); raise the limit in Settings before dispatching again.'],
+    [/本次派單（(\d+) 項）將超過每日上限（已用 (\d+)\/(\d+)）。/g, 'This dispatch ($1 task(s)) would exceed the daily limit (used $2/$3).'],
+    [/⚖️ 版本衝突：任務 (T-[\w-]+)「(.+?)」已被先一步修改，(.+?)的後寫入未覆蓋原決定（目前負責 (.+?)、複核 (.+?)、狀態 (\S+?)）。衝突已記錄 audit，請原始監督者裁決後再改派。/g, '⚖️ Version conflict: task $1 "$2" was modified first; the later write by $3 did not overwrite the original decision (current owner $4, reviewer $5, status $6). The conflict is in audit; root supervisor, please arbitrate before reassigning.'],
+    [/\[降級處置\] 複核退回時原負責人已是普通成員（只保留複核角色），此卡解除執行歸屬並公開停放轉為卡關，等待監督者處置：改派／凍結（保持卡關）／完成／刪除。未決任務不會回到被降級者手上。/g, '[Demotion] When review sent it back, the original owner was already an ordinary member (reviewer role only); this card was unassigned, parked publicly and marked blocked, awaiting the supervisor: reassign / freeze (keep blocked) / complete / delete. Undecided tasks will not return to the demoted member.'],
+    [/⚠️ 監督者：任務 (T-[\w-]+)「(.+?)」複核退回時，原負責人已是普通成員（只保留複核角色），此卡已解除執行歸屬並公開停放轉為卡關，等待你處置，未決任務不會回到被降級者手上。下一步選項：1\) 改派——開啟任務卡「編輯／改派」換負責人，改派後重新確認派單；2\) 凍結——保持卡關不動；3\) 完成——開啟任務卡按「驗收完成」；4\) 刪除——開啟任務卡按「刪除」。/g, '⚠️ Supervisor: when task $1 "$2" was sent back from review, the original owner was already an ordinary member (reviewer role only); this card was unassigned, parked publicly and marked blocked, awaiting your handling. Undecided tasks will not return to the demoted member. Next options: 1) Reassign — open the task card, Edit / reassign to change owner, then confirm dispatch again; 2) Freeze — keep it blocked; 3) Complete — open the task card and tap Accept & complete; 4) Delete — open the task card and tap Delete.'],
+    [/⚠️ 監督者：任務 (T-[\w-]+)「(.+?)」已送交複核但尚無複核人，/g, '⚠️ Supervisor: task $1 "$2" was submitted for review but has no reviewer yet,'],
+    [/(\S+?): (\d+) 項/g, '$1: $2 task(s)'],
+    [/ 以下複核歸屬已解除並公開停放、未自動更換，等待監督者決定複核人（紀錄見 audit 與卡片備註）：(.+?)。/g, ' The following review assignments were removed and parked publicly, not auto-replaced, awaiting the supervisor to decide reviewers (see audit and card notes): $1.'],
+    [/▶ 監督者已恢復討論，由 (.+?) 接續發言。/g, '▶ The supervisor resumed discussion; $1 speaks next.'],
+    [/➕ 監督者增加 (\d+) 輪討論額度（上限調整為 (\d+) 輪），繼續討論。/g, '➕ The supervisor added $1 discussion rounds (limit now $2); discussion continues.'],
+    [/議題 (T-[\w-]+)/g, 'Topic $1'],
+    [/🧭 已建立獨立議題分頁：「(.+?)」/g, '🧭 New independent topic tab created: "$1"'],
+    [/與會者 ID「(.+?)」已存在/g, 'Participant ID "$1" already exists'],
+    [/👑 原始監督者已指派「(.+?)」為監督者：只能新增任務、確認任務、指派執行者與複核人；/g, '👑 The root supervisor appointed "$1" as supervisor: may only create tasks, confirm tasks, and assign assignees and reviewers;'],
+    [/👑 原始監督者已撤銷「(.+?)」的監督者身分，回到先前的信任等級（(.+?)）。/g, '👑 The root supervisor revoked "$1" supervisor status; back to the previous trust level ($2).'],
+    [/「(.+?)」已降回普通成員，執行與指派監督者身分已直接清除，退回複核跟討論層；/g, '"$1" was demoted to ordinary member; execution and appointed-supervisor status were cleared outright, back to review & discuss;'],
+    [/👑 監督者身分已清除：(.+)/g, '👑 Supervisor status cleared: $1'],
+    [/修改與會者（(.+?)）顯示名稱：/g, 'Rename participant ($1):'],
+    [/已將名稱更新為「(.+?)」/g, 'Name updated to "$1"'],
+    [/已更新名稱為「(.+?)」/g, 'Name updated to "$1"'],
+    [/更名失敗：/g, 'Rename failed: '],
+    [/修改失敗：/g, 'Update failed: '],
+    [/刪除失敗：/g, 'Delete failed: '],
+    [/今日派單 (\d+) \/ (\d+)/g, 'Dispatches today $1 / $2'],
+    [/確定要永久刪除議題分頁「(.+?)」及其內的所有對話與任務嗎？此操作無法復原。/g, 'Permanently delete topic tab "$1" and all its messages and tasks? This cannot be undone.'],
+    [/刪除任務 (T-[\w-]+)「(.+?)」需要理由（會連同刪除前進度快照留在 audit）：/g, 'Deleting task $1 "$2" needs a reason (kept in audit with the pre-deletion progress snapshot):'],
+    [/確定刪除任務 (T-[\w-]+)「(.+?)」？理由：(.+)/g, 'Delete task $1 "$2"? Reason: $3'],
+    [/任務 (T-[\w-]+) 已凍結，保持卡關等待之後處置/g, 'Task $1 frozen; kept blocked for later handling'],
+    [/已確認並派發 (T-[\w-]+)/g, 'Confirmed and dispatched $1'],
+    [/已重新派發 (T-[\w-]+)/g, 'Redispatched $1'],
+    [/已驗收完成 (T-[\w-]+)/g, 'Accepted and completed $1'],
+    [/編輯任務 (T-[\w-]+)/g, 'Edit task $1'],
+    [/無法讀取密鑰狀態：/g, 'Could not load key status: '],
+    [/無法讀取升降級紀錄：/g, 'Could not load promotion/demotion log: '],
+    [/已更新「(.+?)」資料/g, 'Updated "$1"'],
+    [/已啟用 (.+)/g, 'Enabled $1'],
+    [/已停用 (.+?)（其 Token 立即失效）/g, 'Disabled $1 (its token stops working immediately)'],
+    [/確定把外部成員「(.+?)」升級為信任成員？升級後他與內建執行者同等權限：可以接任務、修改任務卡、當複核人，包含複核內建成員負責的任務（退回修改／複核通過）；但任何人都不能複核自己負責的卡。身分仍標示外部，之後可隨時降回普通成員。/g, 'Promote external member "$1" to trusted member? They will have the same rights as built-in executors: take tasks, edit task cards, and review, including reviewing tasks owned by built-in members (request changes / approve); nobody can review their own card. They stay labeled external and can be demoted back anytime.'],
+    [/確定把「(.+?)」降回普通成員？降級後他只保留複核角色：不能再接執行任務，未決任務不回到他手上，已指派給他的複核也會解除並公開停放，等你決定；之後你可再新指派他複核。他仍可被喚醒參與討論。系統會通知你下一步選項：改派／凍結／完成／刪除。/g, 'Demote "$1" back to ordinary member? They keep only the reviewer role: no new execution tasks, undecided tasks do not return to them, and their assigned reviews are unassigned and parked publicly for your decision; you may newly assign them as reviewer later. They can still be woken for discussion. The system will notify you of next options: reassign / freeze / complete / delete.'],
+    [/⚠️ 注意：他是指派監督者，降信任會直接清除其執行與監督者身分，退回複核跟討論層；之後須由原始監督者重新指派。/g, '⚠️ Note: they are an appointed supervisor; demoting trust clears their execution and supervisor status outright, back to review & discuss; the root supervisor must re-appoint them later.'],
+    [/已升級「(.+?)」為信任成員/g, 'Promoted "$1" to trusted member'],
+    [/已把「(.+?)」降回普通成員/g, 'Demoted "$1" back to ordinary member'],
+    [/「(.+?)」已降回普通成員，以下 (\d+) 張卡已解除歸屬並轉為卡關：/g, '"$1" was demoted to ordinary member; the following $2 card(s) were unassigned and marked blocked:'],
+    [/確定指派「(.+?)」為監督者？指派監督者只能新增任務、確認任務、指派執行者與複核人；等級／信任升降與其他管理權限須原始監督者同意，也不能動原始監督者。原始監督者權限最高，可隨時撤銷；降信任會直接清除監督者身分。/g, 'Appoint "$1" as supervisor? Appointed supervisors may only create tasks, confirm tasks, and assign assignees and reviewers; level/trust changes and other admin rights need the root supervisor consent, and the root supervisor cannot be touched. The root supervisor has the highest rights and can revoke anytime; demoting trust clears supervisor status outright.'],
+    [/確定撤銷「(.+?)」的監督者身分？撤銷後回到他先前的信任等級（執行，或複核跟討論）。/g, 'Revoke "$1" supervisor status? They return to their previous trust level (execute, or review & discuss).'],
+    [/已指派「(.+?)」為監督者/g, 'Appointed "$1" as supervisor'],
+    [/已撤銷「(.+?)」的監督者身分/g, 'Revoked "$1" supervisor status'],
+    [/已移除 (.+)/g, 'Removed $1'],
+    [/已還原 (.+?) 使用 Cloudflare Secret/g, 'Restored $1 to the Cloudflare Secret'],
+    [/已切換模式：/g, 'Mode switched: '],
+    [/已加入「(.+?)」（預設停用，adapter 驗證後再按啟用）/g, 'Added "$1" (disabled by default; enable after adapter verification)'],
+    [/QR 登入失敗：頁面初始化失敗，請重新整理後再試。/g, 'QR sign-in failed: page failed to initialize; refresh and try again.'],
+    [/QR 登入失敗：(.+?)。QR 只能用一次且 2 分鐘內有效，請回桌面設定頁重新產生再掃。/g, 'QR sign-in failed: $1. QR codes work once and expire in 2 minutes; go back to desktop Settings, regenerate, and scan again.'],
+    [/(\d+) 項分工範圍/g, '$1 task scope(s)'],
+    [/(\d+) 項/g, '$1 tasks'],
+    [/(T-[\w-]+)：原複核人 (.+?) 已解除停放/g, '$1: original reviewer $2 unassigned and parked'],
+    [/ 與 /g, ' and '],
+    [/直接指派任務 (T-[\w-]+)/g, ' directly assigned task $1'],
+    [/任務 (T-[\w-]+)/g, 'Task $1'],
+    [/負責人 ([^→·]+?) → ([^·]+?)(?= ·|$)/g, 'Owner $1 → $2'],
+    [/複核人 ([^→·]+?) → ([^·]+?)(?= ·|$)/g, 'Reviewer $1 → $2']
+  ];
 
   function translateText(s) {
     if (!s || !/[\u4e00-\u9fff]/.test(s)) return s;
     var trimmed = s.trim();
     if (DICT[trimmed]) return s.replace(trimmed, DICT[trimmed]);
-    var out = s.replace(/已請求喚醒 (.+?)（等待中）/g,'Wake requested for $1 (waiting…)').replace(/喚醒失敗：/g,'Wake failed: ').replace(/等待 (.+?) 發言中…/g,'Waiting for $1 to speak…').replace(/ 與 /g,' and ').replace(/以「(.+?)」發言，或 (.+?) 指定對象[^（]*（Enter 傳送，Shift\+Enter 換行）/g,'Speak as "$1", or mention $2… (Enter to send, Shift+Enter for newline)').replace(/給 (.+?)（scope/g,'to $1 (scope').replace(/(\d+)\s*m 前/g,'$1m ago').replace(/(\d+)\s*h 前/g,'$1h ago').replace(/(\d+)\s*天前/g,'$1d ago').replace(/(.+?) 已提交分工草案，等待監督者確認開工。/g,'$1 submitted a task draft, waiting for the supervisor to confirm.').replace(/⚠ (\d+) 項草案待確認/g,'⚠ $1 draft(s) awaiting confirmation').replace(/(\d+) 項/g,'$1 tasks').replace(/任務 (T-\d+)「(.+?)」已送交 (.+?) 交叉複核。/g,'Task $1 "$2" sent to $3 for cross-review.');
-    for (var i = 0; i < KEYS.length; i++) {
-      var k = KEYS[i];
+    var out = s;
+    for (var i = 0; i < PATTERNS.length; i++) out = out.replace(PATTERNS[i][0], PATTERNS[i][1]);
+    for (var j = 0; j < KEYS.length; j++) {
+      var k = KEYS[j];
       if (k.length >= 2 && out.indexOf(k) !== -1) out = out.split(k).join(DICT[k]);
+    }
+    if (out !== s) {
+      out = out
+        .replace(/（/g, ' (').replace(/）/g, ')')
+        .replace(/「/g, '"').replace(/」/g, '"')
+        .replace(/：/g, ': ').replace(/；/g, '; ')
+        .replace(/，/g, ', ').replace(/、/g, ', ')
+        .replace(/。/g, '. ').replace(/！/g, '! ')
+        .replace(/？/g, '?').replace(/／/g, '/')
+        .replace(/＋/g, '+')
+        .replace(/・/g, '- ')
+        .replace(/ {2,}/g, ' ')
+        .replace(/ ([,.!?;:%)\]])/g, '$1')
+        .replace(/([(]) /g, '$1');
     }
     return out;
   }
+  window.__warroomT = function (s) { return lang === 'en' ? translateText(String(s == null ? '' : s)) : s; };
 
   function apply(root) {
     if (lang !== 'en') return;
@@ -472,6 +689,10 @@
     document.querySelectorAll('input').forEach(function (el) {
       if (el.value && DICT[el.value.trim()]) el.value = DICT[el.value.trim()];
     });
+    var metaDesc = document.querySelector('meta[name="description"]');
+    if (metaDesc) metaDesc.setAttribute('content', 'A borderless Cloudflare war room where the supervisor, multiple Meta Muse AIs, and collaborators discuss in real time, confirm who does what, and execute in parallel.');
+    var manifestLink = document.querySelector('link[rel="manifest"]');
+    if (manifestLink && manifestLink.getAttribute('href') !== '/manifest.en.json') manifestLink.setAttribute('href', '/manifest.en.json');
     document.title = 'Muse Amigos · Cloudflare War Room';
   }
 

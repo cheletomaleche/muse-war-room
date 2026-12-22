@@ -266,12 +266,15 @@
       [8, 0], [8, 1], [8, 2], [8, 3], [8, 4], [8, 5], [8, 7], [8, 8],
       [7, 8], [5, 8], [4, 8], [3, 8], [2, 8], [1, 8], [0, 8],
     ];
+    // Format bits go LSB-first along both copies (bit 0 at (8,0) and
+    // at (size-1,8)); placing them MSB-first makes every code
+    // unreadable to cameras even though the data modules are right.
     positions1.forEach(function (pos, i) {
-      modules[pos[1]][pos[0]] = bit(14 - i);
+      modules[pos[1]][pos[0]] = bit(i);
     });
     // Second copy split along the other two finders.
-    for (var i = 0; i < 7; i++) modules[8][size - 1 - i] = bit(14 - i);
-    for (var j = 0; j < 8; j++) modules[size - 8 + j][8] = bit(7 - j);
+    for (var i = 0; i < 8; i++) modules[8][size - 1 - i] = bit(i);
+    for (var j = 8; j < 15; j++) modules[size - 15 + j][8] = bit(j);
     modules[size - 8][8] = 1; // dark module always dark
     if (version >= 7) {
       var ver = versionBits(version);

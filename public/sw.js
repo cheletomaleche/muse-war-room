@@ -10,7 +10,7 @@
  * posts SKIP_WAITING when the user accepts — never force-refresh.
  * Bump CACHE_VERSION together with the asset ?v= version on each deploy.
  */
-const CACHE_VERSION = '20261222e';
+const CACHE_VERSION = '20261222f';
 const CACHE_NAME = `muse-amigos-v${CACHE_VERSION}`;
 const CORE_ASSETS = [
   '/',
@@ -19,6 +19,7 @@ const CORE_ASSETS = [
   `/app.js?v=${CACHE_VERSION}`,
   `/qr.js?v=${CACHE_VERSION}`,
   '/manifest.json',
+  '/manifest.en.json',
   '/icon-192.png',
   '/icon-512.png',
   '/icon-maskable-512.png',

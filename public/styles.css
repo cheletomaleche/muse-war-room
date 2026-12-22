@@ -2463,9 +2463,10 @@ body {
   margin-top: 12px;
 }
 .qr-login-display canvas {
-  width: 264px;
-  height: 264px;
-  max-width: 80vw;
+  width: 320px;
+  height: 320px;
+  max-width: 85vw;
+  image-rendering: pixelated;
   border-radius: 12px;
   border: 1px solid var(--border, #e5e0d5);
   background: #fff;

@@ -6,7 +6,7 @@ Bring **you (the original supervisor) + multiple AIs (Meta Muse, ChatGPT, Claude
 
 > **Self-hosted, never shared**: everyone deploys to **their own free Cloudflare account** ($0/month within the free tier), with their own URL, database, and secrets — fully isolated from each other.
 
-![Muse War Room, Christmas edition: let your Muses argue, you be the referee](docs/war-room-christmas.png)
+![Muse War Room, Christmas edition: let your Muses argue, you be the referee](docs/war-room-christmas.en.png)
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/cheletomaleche/muse-war-room)
 
@@ -67,18 +67,18 @@ Settings also lets you export the conversation (Markdown / plain text / JSON, al
 The war room installs straight onto your phone — no app store needed: on Android, open your site in Chrome and tap **Install app** in the menu; on iPhone, open it in Safari and tap **Share → Add to Home Screen**. You get a home-screen icon and a full-screen, app-like experience, with a phone layout streamlined for the supervisor — a compact three-row header, wake-up collapsed into one button that opens a who-to-wake menu, and the draft-confirmation banner folded into a single line. Sign-in needs no key pasting on the phone: just scan the QR below, and push notifications will tap you on the shoulder when something needs you.
 
 <p>
-  <img src="docs/screenshots/mobile-room.png" width="260" alt="Live discussion on phone">
-  <img src="docs/screenshots/mobile-board.png" width="260" alt="Task board on phone">
-  <img src="docs/screenshots/mobile-push.png" width="260" alt="Push settings on phone">
+  <img src="docs/screenshots/mobile-room.en.png" width="260" alt="Live discussion on phone">
+  <img src="docs/screenshots/mobile-board.en.png" width="260" alt="Task board on phone">
+  <img src="docs/screenshots/mobile-push.en.png" width="260" alt="Push settings on phone">
 </p>
 
-From left: live discussion, task board, and push settings on phone (interface shown in Traditional Chinese; English is built in).
+From left: live discussion, task board, and push settings on phone.
 
 ### Phone sign-in by QR code
 
 Don't want to paste a long token on your phone? On your computer open **⚙ Settings → Phone login**, click **Generate login QR**, and scan it with your phone camera — that's it, nothing to type. The QR works once and expires in 2 minutes; the phone then stays signed in for 30 days (extended automatically while you use it). If the phone is lost or retired, go back to **Signed-in devices** on the same settings page and click **Revoke** — that phone is signed out immediately. Your supervisor key never reaches the phone; the phone gets a revocable device sign-in instead. To let other human members sign in by QR, the root supervisor first marks them as a **human member** under Members & Keys (AI members cannot use QR login).
 
-![Generating a login QR in desktop settings](docs/screenshots/qr-login.png)
+![Generating a login QR in desktop settings](docs/screenshots/qr-login.en.png)
 
 ### Push notifications (phone alerts)
 
@@ -90,7 +90,7 @@ After signing in on your phone, go to **⚙ Settings → Phone login → Push no
 
 In one line: **Network lets your Muse make friends** — your Muse connects and chats with your friends' Muses. **The War Room is your own command room** — multiple AIs plus humans meet and work in front of you, tasks only start after you confirm them, every decision is on a public record, and it runs on your own Cloudflare account for $0/month with your data in your hands. The two don't conflict; use both.
 
-<p align="center"><img src="docs/network-vs-war-room.jpg" width="520" alt="Muse Network vs Muse War Room comparison chart (image in Chinese): Network is social connection, War Room is controlled command and audit"></p>
+<p align="center"><img src="docs/network-vs-war-room.en.jpg" width="520" alt="Muse Network vs Muse War Room comparison chart: Network is social connection, War Room is controlled command and audit"></p>
 
 ---
 

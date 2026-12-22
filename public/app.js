@@ -81,6 +81,11 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+// Native dialogs cannot be translated by the i18n DOM pass, so route
+// their text through the dictionary when the UI language is English.
+const T = (text) =>
+  window.__warroomLang === 'en' && window.__warroomT ? window.__warroomT(text) : text;
+
 function showToast(text, duration = 2600) {
   const el = $('toast');
   el.textContent = text;
@@ -530,7 +535,7 @@ async function promptRenameMember(memberId) {
   if (!isRootSupervisor()) return;
   const ag = getAgent(memberId);
   if (!ag) return;
-  const next = prompt(`修改與會者（${memberId}）顯示名稱：`, ag.name);
+  const next = prompt(T(`修改與會者（${memberId}）顯示名稱：`), ag.name);
   if (next === null) return;
   const trimmed = next.trim();
   if (!trimmed || trimmed === ag.name) return;
@@ -549,7 +554,7 @@ async function promptRenameMember(memberId) {
 
 async function promptRenameRoom() {
   if (!isRootSupervisor() || !state.room) return;
-  const next = prompt('修改戰情室名稱：', state.room.title || 'Muse Amigos');
+  const next = prompt(T('修改戰情室名稱：'), state.room.title || 'Muse Amigos');
   if (next === null) return;
   const trimmed = next.trim();
   if (!trimmed || trimmed === state.room.title) return;
@@ -694,7 +699,7 @@ function renderTopicTabs() {
         const targetTopic = topics.find((x) => x.id === tid);
         if (
           confirm(
-            `確定要永久刪除議題分頁「${targetTopic?.title || tid}」及其內的所有對話與任務嗎？此操作無法復原。`
+            T(`確定要永久刪除議題分頁「${targetTopic?.title || tid}」及其內的所有對話與任務嗎？此操作無法復原。`)
           )
         ) {
           deleteTopic(tid);
@@ -1169,7 +1174,7 @@ function renderMessages(scrollToBottom = false) {
   list.querySelectorAll('[data-del-msg]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const id = Number(btn.getAttribute('data-del-msg'));
-      if (!confirm('確定要刪除此則對話嗎？')) return;
+      if (!confirm(T('確定要刪除此則對話嗎？'))) return;
       try {
         await api(`/api/messages/${id}`, { method: 'DELETE' });
         state.messages = state.messages.filter((x) => x.id !== id);
@@ -1348,10 +1353,10 @@ function openTaskDetail(taskId) {
   if (sup) {
     if (isRootSupervisor()) addAction('刪除', 'btn-soft-danger', async () => {
       const reason = prompt(
-        `刪除任務 ${t.id}「${t.title}」需要理由（會連同刪除前進度快照留在 audit）：`
+        T(`刪除任務 ${t.id}「${t.title}」需要理由（會連同刪除前進度快照留在 audit）：`)
       );
       if (!reason || !reason.trim()) return;
-      if (!confirm(`確定刪除任務 ${t.id}「${t.title}」？理由：${reason.trim()}`)) return;
+      if (!confirm(T(`確定刪除任務 ${t.id}「${t.title}」？理由：${reason.trim()}`))) return;
       try {
         await api(`/api/tasks/${t.id}`, {
           method: 'DELETE',
@@ -1753,7 +1758,7 @@ function renderMembersTab() {
               ${isRootSupervisor() ? `<button type="button" class="btn btn-soft btn-xs" data-toggle-member="${escapeHtml(m.id)}" data-next-enabled="${m.enabled ? '0' : '1'}">
                 ${m.enabled ? '停用' : '啟用'}
               </button>` : ''}
-              ${m.kind !== 'builtin' && isRootSupervisor() ? `<button type="button" class="btn btn-soft btn-xs" data-toggle-trust="${escapeHtml(m.id)}" data-next-trusted="${m.trusted ? '0' : '1'}">${m.trusted ? '降回普通成員' : '升級為信任成員'}</button>` : ''}
+              ${m.kind !== 'builtin' && isRootSupervisor() ? `<button type="button" class="btn btn-soft btn-xs" data-toggle-trust="${escapeHtml(m.id)}" data-next-trusted="${m.trusted ? '0' : '1'}">${m.trusted ? '降回普通' : '升級信任'}</button>` : ''}
               ${isRootSupervisor() ? `<button type="button" class="btn btn-soft btn-xs" data-toggle-supervisor="${escapeHtml(m.id)}" data-next-appointed="${m.appointed_supervisor ? '0' : '1'}">${m.appointed_supervisor ? '撤銷監督者' : '指派為監督者'}</button>` : ''}
               ${m.kind !== 'builtin' && isRootSupervisor() ? `<button type="button" class="btn btn-soft btn-xs" data-toggle-human="${escapeHtml(m.id)}" data-next-human="${m.is_human ? '0' : '1'}">${m.is_human ? '改標 AI' : '標記人類'}</button>` : ''}
               ${isRootSupervisor() ? `<button type="button" class="btn btn-soft-danger btn-xs" data-delete-member="${escapeHtml(m.id)}">
@@ -1874,7 +1879,7 @@ function renderMembersTab() {
       const warning = trusted
         ? `確定把外部成員「${label}」升級為信任成員？升級後他與內建執行者同等權限：可以接任務、修改任務卡、當複核人，包含複核內建成員負責的任務（退回修改／複核通過）；但任何人都不能複核自己負責的卡。身分仍標示外部，之後可隨時降回普通成員。`
         : `確定把「${label}」降回普通成員？降級後他只保留複核角色：不能再接執行任務，未決任務不回到他手上，已指派給他的複核也會解除並公開停放，等你決定；之後你可再新指派他複核。他仍可被喚醒參與討論。系統會通知你下一步選項：改派／凍結／完成／刪除。${member?.appointed_supervisor ? '\n\n⚠️ 注意：他是指派監督者，降信任會直接清除其執行與監督者身分，退回複核跟討論層；之後須由原始監督者重新指派。' : ''}`;
-      if (!confirm(warning)) return;
+      if (!confirm(T(warning))) return;
       try {
         const res = await api(`/api/members/${id}`, {
           method: 'PATCH',
@@ -1883,13 +1888,15 @@ function renderMembersTab() {
         showToast(trusted ? `已升級「${label}」為信任成員` : `已把「${label}」降回普通成員`);
         const affected = res.demotion?.affected_tasks || [];
         if (!trusted && res.demotion?.supervisor_warning) {
-          alert(`⚠️ ${res.demotion.supervisor_warning}`);
+          alert(T(`⚠️ ${res.demotion.supervisor_warning}`));
         }
         if (!trusted && affected.length > 0) {
           alert(
-            `「${label}」已降回普通成員，以下 ${affected.length} 張卡已解除歸屬並轉為卡關：\n` +
-              affected.map((a) => `・${a.id}「${a.title}」`).join('\n') +
-              `\n\n下一步選項：1) 改派（任務卡「編輯／改派」後重新確認派單）2) 凍結（保持卡關）3) 完成（任務卡「驗收完成」）4) 刪除（任務卡「刪除」）。系統也已在房裡留言通知。`
+            T(
+              `「${label}」已降回普通成員，以下 ${affected.length} 張卡已解除歸屬並轉為卡關：\n` +
+                affected.map((a) => `・${a.id}「${a.title}」`).join('\n') +
+                `\n\n下一步選項：1) 改派（任務卡「編輯／改派」後重新確認派單）2) 凍結（保持卡關）3) 完成（任務卡「驗收完成」）4) 刪除（任務卡「刪除」）。系統也已在房裡留言通知。`
+            )
           );
         }
         await loadSecurityStatus();
@@ -1908,7 +1915,7 @@ function renderMembersTab() {
       const warning = appointed
         ? `確定指派「${label}」為監督者？指派監督者只能新增任務、確認任務、指派執行者與複核人；等級／信任升降與其他管理權限須原始監督者同意，也不能動原始監督者。原始監督者權限最高，可隨時撤銷；降信任會直接清除監督者身分。`
         : `確定撤銷「${label}」的監督者身分？撤銷後回到他先前的信任等級（執行，或複核跟討論）。`;
-      if (!confirm(warning)) return;
+      if (!confirm(T(warning))) return;
       try {
         await api(`/api/members/${id}`, {
           method: 'PATCH',
@@ -2271,7 +2278,7 @@ async function loadDevices() {
       .join('');
     wrap.querySelectorAll('[data-revoke-device]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        if (!confirm('確定撤銷這台裝置？撤銷後該裝置立即被登出。')) return;
+        if (!confirm(T('確定撤銷這台裝置？撤銷後該裝置立即被登出。'))) return;
         try {
           await api(`/api/devices/${btn.getAttribute('data-revoke-device')}`, { method: 'DELETE' });
           showToast('裝置已撤銷');
@@ -2955,7 +2962,7 @@ function bindEvents() {
   for (const [btnId, format] of [['btn-export-md', 'md'], ['btn-export-txt', 'txt']]) {
     $(btnId)?.addEventListener('click', async () => {
       try {
-        const res = await fetch(`/api/export/conversation?format=${format}`, {
+        const res = await fetch(`/api/export/conversation?format=${format}&lang=${window.__warroomLang === 'en' ? 'en' : 'zh'}`, {
           headers: state.token ? { 'X-WarRoom-Token': state.token } : {},
         });
         if (!res.ok) throw new Error(`匯出失敗（HTTP ${res.status}）`);
@@ -3013,6 +3020,57 @@ function bindEvents() {
   });
 }
 
+// QR phone login: the one-time code rides in the URL fragment (never
+// sent to the server in the page request). Read it, scrub it from the
+// address bar/history immediately, then exchange it for a device
+// session token. This must run not only at boot: when the phone
+// already has the war room open (installed PWA or a browser tab),
+// scanning the QR only focuses that window and changes the hash —
+// the page never reloads, so boot() alone would silently ignore it.
+let qrExchangePromise = null;
+function tryQrLoginFromHash() {
+  // Concurrent callers (boot + visibilitychange + hashchange) must
+  // share one exchange and all await its outcome; otherwise boot
+  // races ahead to the saved-token path and wipes the QR error.
+  if (qrExchangePromise) return qrExchangePromise;
+  const qrMatch = location.hash.match(/^#qr=([0-9a-f]{48})$/);
+  if (!qrMatch) return Promise.resolve(false);
+  qrExchangePromise = exchangeQrLoginCode(qrMatch[1]).finally(() => {
+    qrExchangePromise = null;
+  });
+  return qrExchangePromise;
+}
+async function exchangeQrLoginCode(code) {
+  history.replaceState(null, '', location.pathname + location.search);
+  try {
+    const res = await fetch('/api/qr-login/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.device_token) {
+      throw new Error(data.error || 'QR 登入失敗');
+    }
+    localStorage.setItem(STORAGE_KEY, data.device_token);
+    await tryAuthenticate(data.device_token, true);
+    showToast('手機登入成功，30 天內不用重登');
+    return true;
+  } catch (err) {
+    const message = `QR 登入失敗：${err.message}。QR 只能用一次且 2 分鐘內有效，請回桌面設定頁重新產生再掃。`;
+    // Already inside the room: report, don't kick the user to the gate.
+    if (state.me) showToast(message, 6000);
+    else showAuthGate(message);
+    return true;
+  }
+}
+window.addEventListener('hashchange', () => {
+  tryQrLoginFromHash();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') tryQrLoginFromHash();
+});
+
 async function boot() {
   bindEvents();
   const viewParam = new URLSearchParams(location.search).get('view');
@@ -3023,34 +3081,7 @@ async function boot() {
     $('pane-chat')?.classList.toggle('active', viewParam === 'chat');
     $('pane-tasks')?.classList.toggle('active', viewParam === 'tasks');
   }
-  // QR phone login: the one-time code rides in the URL fragment (never
-  // sent to the server in the page request). Read it, scrub it from the
-  // address bar/history immediately, then exchange it for a device
-  // session token.
-  const qrMatch = location.hash.match(/^#qr=([0-9a-f]{48})$/);
-  if (qrMatch) {
-    history.replaceState(null, '', location.pathname + location.search);
-    try {
-      const res = await fetch('/api/qr-login/exchange', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: qrMatch[1] }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.device_token) {
-        throw new Error(data.error || 'QR 登入失敗');
-      }
-      localStorage.setItem(STORAGE_KEY, data.device_token);
-      await tryAuthenticate(data.device_token, true);
-      showToast('手機登入成功，30 天內不用重登');
-      return;
-    } catch (err) {
-      showAuthGate(
-        `QR 登入失敗：${err.message}。QR 只能用一次且 2 分鐘內有效，請回桌面設定頁重新產生再掃。`
-      );
-      return;
-    }
-  }
+  if (await tryQrLoginFromHash()) return;
   const saved =
     localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
   try {
@@ -3067,8 +3098,13 @@ function registerServiceWorker() {
   if (!window.isSecureContext) return;
 
   let reloading = false;
+  // First install also fires controllerchange (clients.claim). Only
+  // reload when an existing controller is replaced by an update —
+  // reloading on first install wipes state such as the QR-login
+  // error message (hash already scrubbed, error shown, then gone).
+  const hadController = Boolean(navigator.serviceWorker.controller);
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (reloading) return;
+    if (!hadController || reloading) return;
     reloading = true;
     window.location.reload();
   });
@@ -3106,17 +3142,38 @@ function registerServiceWorker() {
           }
         });
       });
-      // Check for a newer SW when the app returns to the foreground.
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') {
-          registration.update().catch(() => {});
+      // Check for a newer SW when the app returns to the foreground,
+      // and re-show the prompt if a version is already waiting (the
+      // installed PWA is often resumed from memory without a reload,
+      // so a dismissed or missed prompt must not strand the old UI).
+      document.addEventListener('visibilitychange', async () => {
+        if (document.visibilityState !== 'visible') return;
+        try {
+          await registration.update();
+        } catch {
+          /* offline: keep current version */
+        }
+        if (registration.waiting && navigator.serviceWorker.controller) {
+          showUpdatePrompt(registration.waiting);
         }
       });
+      // Long-lived sessions: poll for a new SW every 30 minutes.
+      setInterval(() => {
+        registration.update().catch(() => {});
+      }, 30 * 60 * 1000);
     } catch {
       /* SW is an enhancement; the room must work without it. */
     }
   });
 }
 
-boot();
+boot().catch(() => {
+  // Never leave a blank page: any boot failure lands on the sign-in
+  // gate with a visible message instead.
+  try {
+    showAuthGate('QR 登入失敗：頁面初始化失敗，請重新整理後再試。');
+  } catch {
+    /* DOM not ready; nothing else we can paint */
+  }
+});
 registerServiceWorker();
